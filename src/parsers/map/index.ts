@@ -8,6 +8,8 @@ export type {
   LightState,
   ParsedRouteMap,
   RepeaterDefinition,
+  RouteSound3DPlacement,
+  RouteSoundTrigger,
   StationListEntry,
   StationStop,
   StructureListEntry,

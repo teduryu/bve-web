@@ -118,8 +118,19 @@
           </div>
 
           <div class="ctrl-group">
-            <span class="ctrl-label">戸閉 (O)</span>
-            <button id="btn-doors" class="btn btn-sm" type="button">ドア: 閉</button>
+            <span class="ctrl-label">戸閉 (O) / 警笛 (Enter)</span>
+            <div class="ctrl-btn-row">
+              <button id="btn-doors" class="btn btn-sm" type="button">ドア: 閉</button>
+              <button id="btn-horn" class="btn btn-sm" type="button">警笛</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <span class="ctrl-label">音声 (MS3 Web Audio)</span>
+            <div class="ctrl-btn-row">
+              <button id="btn-audio-mute" class="btn btn-sm primary" type="button">🔊 ON</button>
+              <input id="audio-vol-slider" type="range" min="0" max="100" step="5" value="75" style="width: 72px;" title="マスター音量" />
+            </div>
           </div>
 
           <div id="cab-notch-readout" class="notch-readout">
