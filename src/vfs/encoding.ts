@@ -1,6 +1,6 @@
 /**
  * BVE Trainsim 5/6 text encoding decoder.
- * Respects `:encoding` suffix on line 1 (e.g. `BveTs Map 2.02:shift_jis`).
+ * Respects `:encoding` suffix on line 1 (e.g. `BveTs Map 2.02:shift_jis` or `BveTs Scenario 2.00 : UTF-8`).
  * When omitted, tries strict UTF-8 first and falls back to Shift_JIS (CP932).
  */
 
@@ -53,8 +53,9 @@ function peekFirstLineAscii(bytes: Uint8Array): string {
 }
 
 export function extractHeaderEncoding(firstLine: string): string | null {
-  // Official BVE 5/6 headers: `BveTs <Type> <Ver>:<encoding>` (no spaces around `:`)
-  const match = /^bvets\s+[^:]+:([a-zA-Z0-9._-]+)\s*$/i.exec(firstLine);
+  // Official BVE 5/6 headers forbid spaces around `:`, but community files often include them
+  // (e.g. `BveTs Scenario 2.00 : UTF-8`). Allow optional whitespace around `:`.
+  const match = /^bvets\s+[^:]+\s*:\s*([a-zA-Z0-9._-]+)\s*$/i.exec(firstLine);
   if (!match?.[1]) return null;
   return normalizeEncodingLabel(match[1]);
 }

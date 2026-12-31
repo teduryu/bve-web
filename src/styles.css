@@ -118,8 +118,18 @@ body {
   cursor: pointer;
 }
 
-.btn:hover {
+.btn:hover:not(:disabled) {
   border-color: var(--accent);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-sm {
+  padding: 5px 10px;
+  font-size: 0.82rem;
 }
 
 .btn.primary {
@@ -147,14 +157,85 @@ body {
   margin-bottom: 16px;
 }
 
-.scenario-bar select {
-  flex: 1;
-  min-width: 240px;
+.scenario-bar select,
+.viewer-controls select,
+.text-input {
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--card);
   color: var(--text);
+  font-size: 0.88rem;
+}
+
+.scenario-bar select {
+  flex: 1;
+  min-width: 240px;
+}
+
+.viewer-panel {
+  margin-bottom: 16px;
+}
+
+.viewer-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.viewer-header h2 {
+  margin: 0;
+}
+
+.viewer-toggles {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.84rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.viewer-controls {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.viewer-controls .text-input {
+  width: 280px;
+  max-width: 100%;
+}
+
+.viewer-controls select {
+  flex: 1;
+  min-width: 260px;
+}
+
+.x-viewport {
+  width: 100%;
+  height: 380px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #111622;
+}
+
+.viewer-stats {
+  margin-top: 10px;
+  font-size: 0.84rem;
+  color: var(--muted);
 }
 
 .hidden {

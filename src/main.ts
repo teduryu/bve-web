@@ -1,5 +1,11 @@
 import './styles.css';
-import { auditVfs, type AuditReport, type ReadinessTier } from './audit/index.ts';
+import {
+  auditVfs,
+  getTextDirectXPaths,
+  type AuditReport,
+  type ReadinessTier,
+} from './audit/index.ts';
+import { XPreviewViewport } from './render/index.ts';
 import { loadBuiltInDemoVfs } from './ui/demoLoader.ts';
 import { MemoryVfs, type VirtualFileSystem } from './vfs/index.ts';
 
@@ -13,8 +19,22 @@ const scenarioSelect = document.getElementById('scenario-select') as HTMLSelectE
 const btnExportJson = document.getElementById('btn-export-json') as HTMLButtonElement;
 const reportRoot = document.getElementById('report-root') as HTMLElement;
 
+const viewerPanel = document.getElementById('viewer-panel') as HTMLElement;
+const xFilterInput = document.getElementById('x-filter-input') as HTMLInputElement;
+const xModelSelect = document.getElementById('x-model-select') as HTMLSelectElement;
+const xViewportEl = document.getElementById('x-viewport') as HTMLElement;
+const xModelStats = document.getElementById('x-model-stats') as HTMLElement;
+const chkWireframe = document.getElementById('chk-wireframe') as HTMLInputElement;
+const chkDoubleSide = document.getElementById('chk-doubleside') as HTMLInputElement;
+const btnResetCam = document.getElementById('btn-reset-cam') as HTMLButtonElement;
+
+const MAX_DROPDOWN_MODELS = 500;
+
 let currentVfs: VirtualFileSystem | null = null;
 let currentReport: AuditReport | null = null;
+let allTextXPaths: string[] = [];
+let previewViewport: XPreviewViewport | null = null;
+let isAuditing = false;
 
 const TIER_LABELS: Record<ReadinessTier, string> = {
   ready_for_ms1: 'MS1 着手可能（テキスト .x / DLL 依存なし）',
@@ -39,6 +59,65 @@ function escapeHtml(text: string): string {
 
 function setStatus(message: string): void {
   statusLine.textContent = message;
+}
+
+function setAuditControlsDisabled(disabled: boolean): void {
+  isAuditing = disabled;
+  scenarioSelect.disabled = disabled;
+  btnExportJson.disabled = disabled;
+  btnDirPicker.disabled = disabled;
+  btnDemo.disabled = disabled;
+}
+
+function ensureViewport(): XPreviewViewport {
+  if (!previewViewport) {
+    previewViewport = new XPreviewViewport(xViewportEl);
+    previewViewport.setWireframe(chkWireframe.checked);
+    previewViewport.setDoubleSide(chkDoubleSide.checked);
+  }
+  return previewViewport;
+}
+
+function populateModelSelect(query: string, preferredPath?: string | null): void {
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? allTextXPaths.filter((p) => p.toLowerCase().includes(q))
+    : allTextXPaths;
+
+  const shown = filtered.slice(0, MAX_DROPDOWN_MODELS);
+  const optionsHtml = shown
+    .map(
+      (p) =>
+        `<option value="${escapeHtml(p)}" ${p === preferredPath ? 'selected' : ''}>${escapeHtml(p)}</option>`,
+    )
+    .join('');
+
+  if (shown.length === 0) {
+    xModelSelect.innerHTML = '<option value="">一致するテキスト .x モデルがありません</option>';
+  } else {
+    const extraNotice =
+      filtered.length > MAX_DROPDOWN_MODELS
+        ? `<option value="" disabled>…他 ${(filtered.length - MAX_DROPDOWN_MODELS).toLocaleString()} 件（検索ボックスで絞り込めます）</option>`
+        : '';
+    xModelSelect.innerHTML = optionsHtml + extraNotice;
+  }
+}
+
+async function previewSelectedModel(modelPath: string): Promise<void> {
+  if (!currentVfs || !modelPath) return;
+  xModelStats.textContent = `読み込み中: ${modelPath} ...`;
+  try {
+    const viewport = ensureViewport();
+    const summary = await viewport.loadModel(currentVfs, modelPath);
+    const warnSuffix =
+      summary.warnings.length > 0
+        ? ` | 警告 ${summary.warnings.length} 件: ${summary.warnings.slice(0, 3).join(' / ')}`
+        : '';
+    xModelStats.textContent =
+      `${summary.modelPath} — メッシュ ${summary.meshCount} / 頂点 ${summary.vertexCount.toLocaleString()} / 三角形 ${summary.triangleCount.toLocaleString()} / マテリアル ${summary.materialCount} / テクスチャ読込 ${summary.loadedTextureCount}${warnSuffix}`;
+  } catch (err) {
+    xModelStats.textContent = `プレビューエラー (${modelPath}): ${(err as Error).message}`;
+  }
 }
 
 function renderReport(report: AuditReport): void {
@@ -91,6 +170,23 @@ function renderReport(report: AuditReport): void {
           .join('')
       : '<li class="warn-item info">警告・欠損ファイルは検出されませんでした。</li>';
 
+  const hasScenarioAts = Boolean(
+    report.plugins.atsPath || report.plugins.ats32Path || report.plugins.ats64Path,
+  );
+  const pluginHeadline = report.plugins.scenarioUsesBveEx
+    ? 'BveEX あり'
+    : hasScenarioAts
+      ? 'ATS 指定あり'
+      : report.plugins.dllFilesInVfs.length > 0
+        ? `DLL ${report.plugins.dllFilesInVfs.length} 件`
+        : 'DLL なし';
+
+  const atsParts = [
+    report.plugins.atsPath ? `Ats: ${report.plugins.atsPath}` : null,
+    report.plugins.ats32Path ? `Ats32: ${report.plugins.ats32Path}` : null,
+    report.plugins.ats64Path ? `Ats64: ${report.plugins.ats64Path}` : null,
+  ].filter(Boolean);
+
   reportRoot.innerHTML = `
     <div class="card" style="margin-bottom: 16px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
@@ -123,8 +219,8 @@ function renderReport(report: AuditReport): void {
       </div>
       <div class="kpi-card">
         <div class="kpi-label">ATS / 拡張プラグイン</div>
-        <div class="kpi-value">${report.plugins.hasBveEx ? 'BveEX あり' : report.plugins.dllFilesInVfs.length > 0 ? `DLL ${report.plugins.dllFilesInVfs.length} 件` : 'DLL なし'}</div>
-        <div class="kpi-sub">Ats32: ${escapeHtml(report.plugins.ats32Path ?? 'なし')} / Ats64: ${escapeHtml(report.plugins.ats64Path ?? 'なし')}</div>
+        <div class="kpi-value">${pluginHeadline}</div>
+        <div class="kpi-sub">${escapeHtml(atsParts.length > 0 ? atsParts.join(' / ') : '車両設定に ATS 指定なし')}</div>
       </div>
     </div>
 
@@ -158,27 +254,49 @@ function renderReport(report: AuditReport): void {
 }
 
 async function runAudit(vfs: VirtualFileSystem, scenarioPath?: string): Promise<void> {
+  if (isAuditing) return;
+  const isNewVfs = currentVfs !== vfs;
   currentVfs = vfs;
+  setAuditControlsDisabled(true);
   setStatus(`「${vfs.label}」(${vfs.fileCount.toLocaleString()} ファイル) を解析中...`);
-  const report = await auditVfs(vfs, scenarioPath);
-  currentReport = report;
 
-  if (report.discoveredScenarios.length > 0) {
-    scenarioBar.classList.remove('hidden');
-    scenarioSelect.innerHTML = report.discoveredScenarios
-      .map(
-        (s) =>
-          `<option value="${escapeHtml(s.path)}" ${s.path === report.selectedScenarioPath ? 'selected' : ''}>${escapeHtml(s.title)} (${escapeHtml(s.path)})</option>`,
-      )
-      .join('');
-  } else {
-    scenarioBar.classList.add('hidden');
+  try {
+    const report = await auditVfs(vfs, scenarioPath);
+    currentReport = report;
+
+    if (report.discoveredScenarios.length > 0) {
+      scenarioBar.classList.remove('hidden');
+      scenarioSelect.innerHTML = report.discoveredScenarios
+        .map(
+          (s) =>
+            `<option value="${escapeHtml(s.path)}" ${s.path === report.selectedScenarioPath ? 'selected' : ''}>${escapeHtml(s.title)} (${escapeHtml(s.path)})</option>`,
+        )
+        .join('');
+    } else {
+      scenarioBar.classList.add('hidden');
+    }
+
+    renderReport(report);
+
+    if (isNewVfs) {
+      allTextXPaths = await getTextDirectXPaths(vfs);
+      xFilterInput.value = '';
+      if (allTextXPaths.length > 0) {
+        viewerPanel.classList.remove('hidden');
+        populateModelSelect('', allTextXPaths[0]);
+        await previewSelectedModel(allTextXPaths[0]!);
+      } else {
+        viewerPanel.classList.add('hidden');
+        previewViewport?.clearModel();
+      }
+    }
+
+    setStatus(
+      `解析完了: ${report.selectedScenarioPath ?? 'シナリオ未検出'}（警告 ${report.warnings.length} 件）`,
+    );
+  } finally {
+    setAuditControlsDisabled(false);
   }
-
-  renderReport(report);
-  setStatus(
-    `解析完了: ${report.selectedScenarioPath ?? 'シナリオ未検出'}（警告 ${report.warnings.length} 件）`,
-  );
 }
 
 btnDirPicker.addEventListener('click', async () => {
@@ -247,4 +365,26 @@ btnExportJson.addEventListener('click', () => {
   a.download = 'bve-web-audit-report.json';
   a.click();
   URL.revokeObjectURL(url);
+});
+
+xFilterInput.addEventListener('input', () => {
+  populateModelSelect(xFilterInput.value, xModelSelect.value);
+});
+
+xModelSelect.addEventListener('change', async () => {
+  if (xModelSelect.value) {
+    await previewSelectedModel(xModelSelect.value);
+  }
+});
+
+chkWireframe.addEventListener('change', () => {
+  previewViewport?.setWireframe(chkWireframe.checked);
+});
+
+chkDoubleSide.addEventListener('change', () => {
+  previewViewport?.setDoubleSide(chkDoubleSide.checked);
+});
+
+btnResetCam.addEventListener('click', () => {
+  previewViewport?.resetCamera();
 });

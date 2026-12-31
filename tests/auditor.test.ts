@@ -1,7 +1,12 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { auditVfs, inspectDirectXHeader, parseScenarioText } from '../src/audit/index.ts';
+import {
+  auditVfs,
+  getTextDirectXPaths,
+  inspectDirectXHeader,
+  parseScenarioText,
+} from '../src/audit/index.ts';
 import { MemoryVfs } from '../src/vfs/index.ts';
 
 function loadDiskFixture(rootDir: string): MemoryVfs {
@@ -76,6 +81,9 @@ describe('audit/auditor', () => {
     expect(report.directX.byFormat.txt).toBe(2);
     expect(report.assets.audioByExt['.wav']?.count).toBe(1);
     expect(report.plugins.hasBveEx).toBe(false);
+
+    const textModels = await getTextDirectXPaths(vfs);
+    expect(textModels).toEqual(['Route/Structures/pole.x', 'Route/Structures/rail.x']);
   });
 
   it('detects binary .x, ATS DLLs, and BveEX indicators', async () => {
@@ -94,5 +102,31 @@ describe('audit/auditor', () => {
     expect(report.directX.byFormat.bin).toBe(1);
     expect(report.plugins.hasDetailManager).toBe(true);
     expect(report.plugins.hasBveEx).toBe(true);
+    expect(report.plugins.scenarioUsesBveEx).toBe(true);
+  });
+
+  it('detects legacy Bvets Vehicle 0.03 Ats key and skips [[BveEx::NOMPI]] dummy includes cleanly', async () => {
+    const vfs = MemoryVfs.fromMap('multi-scenario', {
+      'ScenarioLegacy.txt':
+        'BveTs Scenario 1.00 : utf-8\nTitle = Legacy\nRoute = MapLegacy.txt\nVehicle = VehLegacy.txt',
+      'ScenarioBveEx.txt':
+        'BveTs Scenario 2.00 : utf-8\nTitle = BveExTest\nRoute = MapBveEx.txt\nVehicle = VehLegacy.txt',
+      'MapLegacy.txt': 'BveTs Map 2.02:utf-8\n0;\nLegacy.Curve(400, 0.05);',
+      'MapBveEx.txt':
+        "BveTs Map 2.02:utf-8\ninclude '[[BveEx::NOMPI]] この路線には BveEX が必要です';\n0;",
+      'VehLegacy.txt': 'Bvets Vehicle 0.03:utf-8\nAts = plugin\\TokyuAts.dll',
+    });
+
+    const legacyReport = await auditVfs(vfs, 'ScenarioLegacy.txt');
+    expect(legacyReport.missingFiles).toEqual([]);
+    expect(legacyReport.plugins.atsPath).toBe('plugin\\TokyuAts.dll');
+    expect(legacyReport.plugins.scenarioUsesBveEx).toBe(false);
+    expect(legacyReport.readinessTier).toBe('custom_ats_dll_present');
+
+    // Second call on same VFS hits WeakMap scan cache and evaluates BveEx scenario cleanly
+    const bveExReport = await auditVfs(vfs, 'ScenarioBveEx.txt');
+    expect(bveExReport.missingFiles).toEqual([]);
+    expect(bveExReport.plugins.scenarioUsesBveEx).toBe(true);
+    expect(bveExReport.readinessTier).toBe('bveex_detected');
   });
 });
