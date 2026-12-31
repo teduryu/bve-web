@@ -149,6 +149,54 @@ export interface LightState {
   direction: [number, number];
 }
 
+
+export interface AiTrainCar {
+  structureKey: string;
+  /** Offset along track from train head (m, typically negative e.g. -17, -37, ...) */
+  distance: number;
+  z: number;
+  span: number;
+}
+
+export interface AiTrainStop {
+  distance: number;
+  decelKmhPerSec: number;
+  stopDurationSec: number;
+  accelKmhPerSec: number;
+  maxSpeedKmh: number;
+}
+
+export interface AiTrainDefinition {
+  key: string;
+  filePath: string;
+  trackKey: string;
+  direction: 1 | -1;
+  enableTimeSec: number | null;
+  cars: AiTrainCar[];
+  stops: AiTrainStop[];
+}
+
+export interface SignalAspectListEntry {
+  key: string;
+  /** Aspect index -> structure key (or fallback default key) */
+  aspectStructureKeys: Map<number, string>;
+}
+
+export interface SignalObjectPlacement {
+  distance: number;
+  signalKey: string;
+  sectionOffset: number;
+  trackKey: string;
+  x: number;
+  y: number;
+  z: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  tilt: number;
+  span: number;
+}
+
 export interface ParsedRouteMap {
   entryPath: string;
   scannedFiles: string[];
@@ -178,6 +226,9 @@ export interface ParsedRouteMap {
   beacons: BeaconEvent[];
   preTrainPasses: PreTrainPassEvent[];
   speedLimits: SpeedLimitEvent[];
+  aiTrains: AiTrainDefinition[];
+  signalDefinitions: Map<string, SignalAspectListEntry>;
+  signalPlacements: SignalObjectPlacement[];
   putBetweenCount: number;
   skippedPutBetweenCount: number;
   warnings: string[];

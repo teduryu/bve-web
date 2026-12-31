@@ -1,6 +1,6 @@
 import { resolveRelativePath, type VirtualFileSystem } from '../../vfs/index.ts';
 import { evaluateMapExpr, splitMapArgs, type ExprEnv, type ExprValue } from './expression.ts';
-import { parseBveTimeToSec, parseStationListText, parseStructureListText } from './lists.ts';
+import { parseAiTrainFileText, parseBveTimeToSec, parseSignalListText, parseStationListText, parseStructureListText } from './lists.ts';
 import type {
   CurveEvent,
   FogEvent,
@@ -14,8 +14,11 @@ import type {
   StationStop,
   StructureListEntry,
   StructurePlacement,
+  AiTrainDefinition,
   BeaconEvent,
   PreTrainPassEvent,
+  SignalAspectListEntry,
+  SignalObjectPlacement,
   SectionEvent,
   SpeedLimitEvent,
   TrackOffsetEvent,
@@ -167,6 +170,9 @@ export async function parseRouteMapFromVfs(
   const beacons: BeaconEvent[] = [];
   const preTrainPasses: PreTrainPassEvent[] = [];
   const speedLimits: SpeedLimitEvent[] = [];
+  const aiTrainsByKey = new Map<string, AiTrainDefinition>();
+  const signalDefinitions = new Map<string, SignalAspectListEntry>();
+  const signalPlacements: SignalObjectPlacement[] = [];
 
   const light: LightState = {
     ambient: [0.55, 0.55, 0.6],
@@ -614,15 +620,120 @@ export async function parseRouteMapFromVfs(
           continue;
         }
 
-        // Signal.SpeedLimit(v0, v1, ...)
-        if (root === 'signal' && sub1 === 'speedlimit') {
-          for (let i = 0; i < rawArgs.length; i++) {
-            const raw = rawArgs[i]?.trim() ?? '';
-            if (!raw) continue;
-            const val = evaluateMapExpr(raw, env);
-            if (typeof val === 'number' && Number.isFinite(val)) {
-              signalSpeedLimits.set(i, val);
+        // Signal.SpeedLimit(v0, v1, ...) / Signal.Load(file) / Signal[key].Put(...)
+        if (root === 'signal') {
+          if (sub1 === 'speedlimit') {
+            for (let i = 0; i < rawArgs.length; i++) {
+              const raw = rawArgs[i]?.trim() ?? '';
+              if (!raw) continue;
+              const val = evaluateMapExpr(raw, env);
+              if (typeof val === 'number' && Number.isFinite(val)) {
+                signalSpeedLimits.set(i, val);
+              }
             }
+          } else if (sub1 === 'load') {
+            const rel = evalStringOrRaw(rawArgs[0], env);
+            if (rel) {
+              const listPath = resolveRelativePath(mapPath, rel);
+              if (vfs.has(listPath)) {
+                const listText = await vfs.readText(listPath);
+                const parsed = parseSignalListText(listText.text);
+                for (const [k, v] of parsed) signalDefinitions.set(k, v);
+              } else {
+                warnings.push(`Signal list not found: ${listPath}`);
+              }
+            }
+          } else if (sub1 === 'put' && rawKey) {
+            signalPlacements.push({
+              distance: d,
+              signalKey: rawKey.toLowerCase(),
+              sectionOffset: Math.trunc(evalNumArg(rawArgs, 0, env, 0)),
+              trackKey: normalizeTrackKey(evalStringOrRaw(rawArgs[1], env) || '0'),
+              x: evalNumArg(rawArgs, 2, env, 0),
+              y: evalNumArg(rawArgs, 3, env, 0),
+              z: evalNumArg(rawArgs, 4, env, 0),
+              rx: evalNumArg(rawArgs, 5, env, 0),
+              ry: evalNumArg(rawArgs, 6, env, 0),
+              rz: evalNumArg(rawArgs, 7, env, 0),
+              tilt: evalNumArg(rawArgs, 8, env, 0),
+              span: evalNumArg(rawArgs, 9, env, 0),
+            });
+          }
+          continue;
+        }
+
+        // Train.Add(key, file, trackKey?, dir?) / Train[key].Load / SetTrack / Enable / Stop
+        if (root === 'train') {
+          const ensureTrain = (keyRaw: string): AiTrainDefinition => {
+            const lk = keyRaw.toLowerCase();
+            let def = aiTrainsByKey.get(lk);
+            if (!def) {
+              def = {
+                key: lk,
+                filePath: '',
+                trackKey: '1',
+                direction: -1,
+                enableTimeSec: null,
+                cars: [],
+                stops: [],
+              };
+              aiTrainsByKey.set(lk, def);
+            }
+            return def;
+          };
+
+          if (sub1 === 'add') {
+            const tKey = evalStringOrRaw(rawArgs[0], env);
+            const relFile = evalStringOrRaw(rawArgs[1], env);
+            if (tKey && relFile) {
+              const def = ensureTrain(tKey);
+              const resolved = resolveRelativePath(mapPath, relFile);
+              def.filePath = resolved;
+              if (rawArgs[2]) def.trackKey = normalizeTrackKey(evalStringOrRaw(rawArgs[2], env) || '1');
+              if (rawArgs[3]) def.direction = evalNumArg(rawArgs, 3, env, -1) >= 0 ? 1 : -1;
+              if (vfs.has(resolved)) {
+                const txt = await vfs.readText(resolved);
+                def.cars = parseAiTrainFileText(txt.text);
+              }
+            }
+          } else if (sub1 === 'load' && rawKey) {
+            const relFile = evalStringOrRaw(rawArgs[0], env);
+            if (relFile) {
+              const def = ensureTrain(rawKey);
+              const resolved = resolveRelativePath(mapPath, relFile);
+              def.filePath = resolved;
+              if (rawArgs[1]) def.trackKey = normalizeTrackKey(evalStringOrRaw(rawArgs[1], env) || '1');
+              if (rawArgs[2]) def.direction = evalNumArg(rawArgs, 2, env, -1) >= 0 ? 1 : -1;
+              if (vfs.has(resolved)) {
+                const txt = await vfs.readText(resolved);
+                def.cars = parseAiTrainFileText(txt.text);
+              }
+            }
+          } else if (sub1 === 'settrack' && rawKey) {
+            const def = ensureTrain(rawKey);
+            def.trackKey = normalizeTrackKey(evalStringOrRaw(rawArgs[0], env) || '1');
+            def.direction = evalNumArg(rawArgs, 1, env, -1) >= 0 ? 1 : -1;
+          } else if (sub1 === 'enable' && rawKey) {
+            const def = ensureTrain(rawKey);
+            const raw = rawArgs[0]?.trim() ?? '';
+            const tSec = parseBveTimeToSec(raw);
+            if (tSec !== null) {
+              def.enableTimeSec = tSec;
+            } else {
+              const val = evaluateMapExpr(raw, env);
+              if (typeof val === 'number' && Number.isFinite(val)) {
+                def.enableTimeSec = val;
+              }
+            }
+          } else if (sub1 === 'stop' && rawKey) {
+            const def = ensureTrain(rawKey);
+            def.stops.push({
+              distance: d,
+              decelKmhPerSec: Math.max(0.2, evalNumArg(rawArgs, 0, env, 2.5)),
+              stopDurationSec: Math.max(0, evalNumArg(rawArgs, 1, env, 0)),
+              accelKmhPerSec: Math.max(0.2, evalNumArg(rawArgs, 2, env, 3.0)),
+              maxSpeedKmh: Math.max(5, evalNumArg(rawArgs, 3, env, 50)),
+            });
           }
           continue;
         }
@@ -720,6 +831,11 @@ export async function parseRouteMapFromVfs(
   beacons.sort((a, b) => a.distance - b.distance);
   preTrainPasses.sort((a, b) => a.distance - b.distance);
   speedLimits.sort((a, b) => a.distance - b.distance);
+  signalPlacements.sort((a, b) => a.distance - b.distance);
+  const aiTrains = Array.from(aiTrainsByKey.values());
+  for (const tr of aiTrains) {
+    tr.stops.sort((a, b) => (tr.direction > 0 ? a.distance - b.distance : b.distance - a.distance));
+  }
 
   return {
     entryPath: entryMapPath,
@@ -749,6 +865,9 @@ export async function parseRouteMapFromVfs(
     beacons,
     preTrainPasses,
     speedLimits,
+    aiTrains,
+    signalDefinitions,
+    signalPlacements,
     putBetweenCount,
     skippedPutBetweenCount,
     warnings,

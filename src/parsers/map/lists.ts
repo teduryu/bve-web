@@ -1,5 +1,5 @@
 import { resolveRelativePath } from '../../vfs/index.ts';
-import type { StationListEntry, StructureListEntry } from './types.ts';
+import type { AiTrainCar, SignalAspectListEntry, StationListEntry, StructureListEntry } from './types.ts';
 
 function stripListComment(line: string): string {
   let inQuote = false;
@@ -130,5 +130,73 @@ export function parseStationListText(text: string): Map<string, StationListEntry
     });
   }
 
+  return map;
+}
+
+
+/**
+ * Parses a BVE `bvets train 0.01 / 1.00` file (`[structure]` blocks with key, distance, z, span).
+ */
+export function parseAiTrainFileText(text: string): AiTrainCar[] {
+  const cars: AiTrainCar[] = [];
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  let inStructure = false;
+  let cur: Partial<AiTrainCar> = {};
+
+  const flush = (): void => {
+    if (cur.structureKey) {
+      cars.push({
+        structureKey: cur.structureKey.toLowerCase(),
+        distance: cur.distance ?? 0,
+        z: cur.z ?? 20,
+        span: cur.span ?? 20,
+      });
+    }
+    cur = {};
+  };
+
+  for (let i = 1; i < lines.length; i++) {
+    const raw = lines[i]!.split(';')[0]!.split('#')[0]!.trim();
+    if (!raw) continue;
+    if (raw.startsWith('[') && raw.endsWith(']')) {
+      if (inStructure) flush();
+      const sec = raw.slice(1, -1).trim().toLowerCase();
+      inStructure = sec === 'structure';
+      continue;
+    }
+    if (!inStructure) continue;
+    const eq = raw.indexOf('=');
+    if (eq === -1) continue;
+    const k = raw.slice(0, eq).trim().toLowerCase();
+    const v = raw.slice(eq + 1).trim();
+    if (k === 'key') cur.structureKey = v;
+    else if (k === 'distance') cur.distance = Number(v) || 0;
+    else if (k === 'z') cur.z = Number(v) || 20;
+    else if (k === 'span') cur.span = Number(v) || 20;
+  }
+  if (inStructure) flush();
+
+  return cars;
+}
+
+/**
+ * Parses a BVE `Signal Aspects List` CSV file (`key, aspect0Struct, aspect1Struct, ...`).
+ */
+export function parseSignalListText(text: string): Map<string, SignalAspectListEntry> {
+  const map = new Map<string, SignalAspectListEntry>();
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  for (let i = 1; i < lines.length; i++) {
+    const cleaned = stripListComment(lines[i]!).trim();
+    if (!cleaned) continue;
+    const cols = splitCsvRow(cleaned);
+    const key = cols[0]?.trim();
+    if (!key) continue;
+    const aspectStructureKeys = new Map<number, string>();
+    for (let c = 1; c < cols.length; c++) {
+      const sk = cols[c]?.trim().toLowerCase();
+      if (sk) aspectStructureKeys.set(c - 1, sk);
+    }
+    map.set(key.toLowerCase(), { key, aspectStructureKeys });
+  }
   return map;
 }

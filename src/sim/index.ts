@@ -11,6 +11,7 @@ export {
   resolveAspectSpeedLimit,
   SignalManager,
   StandardSafetyPlugin,
+  WsSafetyPlugin,
   type AtsBeaconData,
   type AtsHandles,
   type AtsVehicleSpec,
@@ -20,7 +21,13 @@ export {
   type SafetyIntervention,
   type SafetyMode,
   type SignalStepResult,
+  type WsBridgeStatus,
 } from './safety/index.ts';
+export {
+  AiTrainManager,
+  type ActiveAiCarInstance,
+  type AiTrainPhase,
+} from './aiTrainManager.ts';
 export {
   StationController,
   type StationHudSnapshot,

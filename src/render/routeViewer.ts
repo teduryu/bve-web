@@ -11,15 +11,18 @@ import {
   type TrackPose,
 } from '../route/index.ts';
 import {
+  AiTrainManager,
   AtsKey,
   SignalManager,
   StandardSafetyPlugin,
   StationController,
   TrainPhysicsEngine,
+  WsSafetyPlugin,
   type SafetyHudSnapshot,
   type SafetyMode,
   type StationHudSnapshot,
   type TrainTelemetrySnapshot,
+  type WsBridgeStatus,
 } from '../sim/index.ts';
 import type { VirtualFileSystem } from '../vfs/index.ts';
 import { CabPanelRenderer } from './cabPanelRenderer.ts';
@@ -48,6 +51,8 @@ export interface RouteHudState {
   nextStationDistanceM: number | null;
   safety: SafetyHudSnapshot;
   station: StationHudSnapshot;
+  activeAiTrains: number;
+  wsBridgeStatus: WsBridgeStatus;
 }
 
 export interface RouteLoadStats {
@@ -60,6 +65,8 @@ export interface RouteLoadStats {
   repeaterInstances: number;
   unresolvedKeyCount: number;
   putBetweenCount: number;
+  aiTrainCount: number;
+  signalPlacementCount: number;
   skippedPutBetweenCount: number;
   stationStops: Array<{ distance: number; name: string }>;
   warnings: string[];
@@ -84,6 +91,8 @@ export class RouteViewer3D {
   private readonly worldGroup = new THREE.Group();
   private readonly trackLinesGroup = new THREE.Group();
   private readonly structuresGroup = new THREE.Group();
+  private readonly aiTrainsGroup = new THREE.Group();
+  private readonly signalsGroup = new THREE.Group();
   private readonly cabPanel: CabPanelRenderer | null;
   private readonly audio = new TrainAudioEngine();
 
@@ -95,8 +104,12 @@ export class RouteViewer3D {
 
   private physics = new TrainPhysicsEngine();
   private signalManager: SignalManager | null = null;
-  private readonly safetyPlugin = new StandardSafetyPlugin();
+  private readonly standardSafety = new StandardSafetyPlugin();
+  private readonly safetyPlugin: WsSafetyPlugin = new WsSafetyPlugin(this.standardSafety, () => {
+    this.emitHud(true);
+  });
   private stationController = new StationController([]);
+  private aiTrainManager = new AiTrainManager([]);
   private readonly atsPanel = new Int32Array(256);
   private readonly atsSound = new Int32Array(256);
   private mode: RouteControlMode = 'drive';
@@ -105,6 +118,8 @@ export class RouteViewer3D {
   private readonly modelCache = new Map<string, BuiltXModel | null>();
   private readonly pendingLoads = new Set<string>();
   private readonly activeInstances = new Map<number, ActiveInstance>();
+  private readonly activeAiCars = new Map<string, { structureKey: string; object: THREE.Object3D }>();
+  private readonly activeSignalMeshes = new Map<number, { structureKey: string; object: THREE.Object3D }>();
 
   private currentDistance = 0;
   private drawDistanceForward = 550;
@@ -161,6 +176,8 @@ export class RouteViewer3D {
 
     this.worldGroup.add(this.trackLinesGroup);
     this.worldGroup.add(this.structuresGroup);
+    this.worldGroup.add(this.aiTrainsGroup);
+    this.worldGroup.add(this.signalsGroup);
     this.scene.add(this.worldGroup);
 
     this.bindPointerLook();
@@ -258,13 +275,25 @@ export class RouteViewer3D {
     this.safetyPlugin.initialize(this.physics.getTelemetry().brakeNotch);
   }
 
+  connectWsBridge(url?: string): void {
+    this.safetyPlugin.connect(url);
+  }
+
+  disconnectWsBridge(): void {
+    this.safetyPlugin.disconnect();
+  }
+
+  getWsBridgeStatus(): WsBridgeStatus {
+    return this.safetyPlugin.getStatus();
+  }
+
   setSafetyMode(mode: SafetyMode): void {
-    this.safetyPlugin.setMode(mode);
+    this.standardSafety.setMode(mode);
     this.emitHud(true);
   }
 
   getSafetyMode(): SafetyMode {
-    return this.safetyPlugin.getMode();
+    return this.standardSafety.getMode();
   }
 
   pressAtsKey(key: AtsKey): void {
@@ -324,11 +353,14 @@ export class RouteViewer3D {
     this.physics.reset(this.currentDistance, true);
     this.signalManager = new SignalManager(map);
     this.signalManager.reset(this.currentDistance);
-    this.safetyPlugin.setRouteSignalSpeedLimits(map.signalSpeedLimits);
-    this.safetyPlugin.setMode(this.signalManager.isAtcRoute() ? 'ATC' : 'ATS-P');
+    this.standardSafety.setRouteSignalSpeedLimits(map.signalSpeedLimits);
+    this.standardSafety.setMode(this.signalManager.isAtcRoute() ? 'ATC' : 'ATS-P');
     this.syncSafetyVehicleSpec();
     this.stationController = new StationController(map.stationStops);
     this.stationController.resetToDistance(this.currentDistance);
+    this.aiTrainManager.reset(this.currentDistance);
+    this.aiTrainManager = new AiTrainManager(map.aiTrains);
+    this.aiTrainManager.reset(this.currentDistance);
     this.playing = false;
     this.resetViewOffset();
     this.updateStreamingWindow();
@@ -345,6 +377,8 @@ export class RouteViewer3D {
       repeaterInstances: this.expanded.repeaterInstanceCount,
       unresolvedKeyCount: this.expanded.unresolvedKeyCount,
       putBetweenCount: map.putBetweenCount,
+      aiTrainCount: map.aiTrains.length,
+      signalPlacementCount: map.signalPlacements.length,
       skippedPutBetweenCount: map.skippedPutBetweenCount,
       stationStops: map.stationStops.map((s) => ({ distance: s.distance, name: s.name })),
       warnings: [...map.warnings],
@@ -381,6 +415,7 @@ export class RouteViewer3D {
     this.physics.reset(this.currentDistance, this.mode === 'drive');
     this.signalManager?.reset(this.currentDistance);
     this.stationController.resetToDistance(this.currentDistance);
+    this.aiTrainManager.reset(this.currentDistance);
     this.safetyPlugin.initialize(this.physics.getTelemetry().brakeNotch);
     this.updateStreamingWindow();
     this.updateCameraFromPose(this.alignment.sampleOwnPose(this.currentDistance));
@@ -525,6 +560,140 @@ export class RouteViewer3D {
     }
   }
 
+  private updateAiTrains(dt: number, simTimeSec: number): void {
+    if (!this.alignment || !this.routeMap) return;
+    const cars = this.aiTrainManager.step(
+      dt,
+      this.currentDistance,
+      simTimeSec,
+      this.drawDistanceBehind + 100,
+      this.drawDistanceForward + 200,
+    );
+    const keepKeys = new Set<string>();
+
+    for (const car of cars) {
+      keepKeys.add(car.instanceKey);
+      const cached = this.modelCache.get(car.structureKey);
+      if (cached === undefined) {
+        if (!this.pendingLoads.has(car.structureKey)) {
+          void this.ensureModelLoaded(car.structureKey);
+        }
+        continue;
+      }
+      if (cached === null) continue;
+
+      let entry = this.activeAiCars.get(car.instanceKey);
+      if (!entry || entry.structureKey !== car.structureKey) {
+        if (entry) this.aiTrainsGroup.remove(entry.object);
+        const clone = cached.group.clone(true);
+        clone.matrixAutoUpdate = false;
+        this.aiTrainsGroup.add(clone);
+        entry = { structureKey: car.structureKey, object: clone };
+        this.activeAiCars.set(car.instanceKey, entry);
+      }
+
+      const pose = this.alignment.sampleTrackChordPose(car.trackKey, car.distanceM, car.span);
+      const worldMat = placementToThreeMatrix(pose, {
+        distance: car.distanceM,
+        structureKey: car.structureKey,
+        trackKey: car.trackKey,
+        x: 0,
+        y: 0,
+        z: 0,
+        rx: 0,
+        ry: car.direction < 0 ? 180 : 0,
+        rz: 0,
+        tilt: 3,
+        span: car.span,
+      });
+      entry.object.matrix.copy(worldMat);
+      entry.object.matrixWorldNeedsUpdate = true;
+    }
+
+    for (const [k, entry] of this.activeAiCars) {
+      if (!keepKeys.has(k)) {
+        this.aiTrainsGroup.remove(entry.object);
+        this.activeAiCars.delete(k);
+      }
+    }
+  }
+
+  private updateSignalObjects(simTimeSec: number): void {
+    if (!this.alignment || !this.routeMap || this.routeMap.signalPlacements.length === 0) return;
+    const minD = this.currentDistance - this.drawDistanceBehind;
+    const maxD = this.currentDistance + this.drawDistanceForward;
+    const preTrainDist = this.signalManager?.samplePreTrainDistance(simTimeSec) ?? null;
+    const preSecIdx =
+      preTrainDist !== null && this.signalManager
+        ? this.signalManager.findSectionIndex(preTrainDist)
+        : null;
+
+    const keepIdx = new Set<number>();
+    const list = this.routeMap.signalPlacements;
+    for (let i = 0; i < list.length; i++) {
+      const sp = list[i]!;
+      if (sp.distance < minD || sp.distance > maxD) continue;
+
+      const def = this.routeMap.signalDefinitions.get(sp.signalKey);
+      if (!def || def.aspectStructureKeys.size === 0) continue;
+
+      const secIdx = this.signalManager
+        ? this.signalManager.findSectionIndex(sp.distance) + sp.sectionOffset
+        : 0;
+      const aspect = this.signalManager
+        ? this.signalManager.computeSectionAspect(secIdx, preSecIdx)
+        : 4;
+      const structKey =
+        def.aspectStructureKeys.get(aspect) ??
+        def.aspectStructureKeys.values().next().value;
+      if (!structKey) continue;
+
+      keepIdx.add(i);
+      const cached = this.modelCache.get(structKey);
+      if (cached === undefined) {
+        if (!this.pendingLoads.has(structKey)) {
+          void this.ensureModelLoaded(structKey);
+        }
+        continue;
+      }
+      if (cached === null) continue;
+
+      let entry = this.activeSignalMeshes.get(i);
+      if (!entry || entry.structureKey !== structKey) {
+        if (entry) this.signalsGroup.remove(entry.object);
+        const clone = cached.group.clone(true);
+        const pose = this.alignment.sampleTrackChordPose(sp.trackKey, sp.distance, sp.span);
+        clone.matrixAutoUpdate = false;
+        clone.matrix.copy(
+          placementToThreeMatrix(pose, {
+            distance: sp.distance,
+            structureKey: structKey,
+            trackKey: sp.trackKey,
+            x: sp.x,
+            y: sp.y,
+            z: sp.z,
+            rx: sp.rx,
+            ry: sp.ry,
+            rz: sp.rz,
+            tilt: sp.tilt,
+            span: sp.span,
+          }),
+        );
+        clone.matrixWorldNeedsUpdate = true;
+        this.signalsGroup.add(clone);
+        entry = { structureKey: structKey, object: clone };
+        this.activeSignalMeshes.set(i, entry);
+      }
+    }
+
+    for (const [idx, entry] of this.activeSignalMeshes) {
+      if (!keepIdx.has(idx)) {
+        this.signalsGroup.remove(entry.object);
+        this.activeSignalMeshes.delete(idx);
+      }
+    }
+  }
+
   private updateCameraFromPose(pose: TrackPose): void {
     const baseMat = trackPoseToThreeMatrix(pose, 3);
     const eyeLocal = new THREE.Vector3(
@@ -588,6 +757,8 @@ export class RouteViewer3D {
       nextStationDistanceM: nextSt?.dist ?? null,
       safety: this.safetyPlugin.getHudState(),
       station: this.stationController.getHudSnapshot(this.currentDistance),
+      activeAiTrains: this.aiTrainManager.getActiveTrainCount(),
+      wsBridgeStatus: this.safetyPlugin.getStatus(),
     });
   }
 
@@ -616,7 +787,7 @@ export class RouteViewer3D {
         }
 
         const stHudPre = this.stationController.getHudSnapshot(this.currentDistance);
-        this.safetyPlugin.setExternalContext({
+        this.standardSafety.setExternalContext({
           routeSpeedLimitKmh: sigRes?.routeSpeedLimitKmh ?? null,
           distanceToStopSignalM: sigRes?.distanceToStopSignalM ?? null,
           stationInRange: stHudPre.inStopMargin,
@@ -689,6 +860,9 @@ export class RouteViewer3D {
         this.updateStreamingWindow();
       }
 
+      const simTimeForWorld = this.stationController.getSimTimeSec();
+      this.updateAiTrains(dt, simTimeForWorld);
+      this.updateSignalObjects(simTimeForWorld);
       const activePose = this.alignment.sampleOwnPose(this.currentDistance);
       this.updateCameraFromPose(activePose);
       this.cabPanel?.render(telemetry, dt);
@@ -705,6 +879,14 @@ export class RouteViewer3D {
       this.structuresGroup.remove(inst.object);
     }
     this.activeInstances.clear();
+    for (const entry of this.activeAiCars.values()) {
+      this.aiTrainsGroup.remove(entry.object);
+    }
+    this.activeAiCars.clear();
+    for (const entry of this.activeSignalMeshes.values()) {
+      this.signalsGroup.remove(entry.object);
+    }
+    this.activeSignalMeshes.clear();
 
     for (const model of this.modelCache.values()) {
       model?.dispose();
@@ -732,6 +914,7 @@ export class RouteViewer3D {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
+    this.safetyPlugin.disconnect();
     this.audio.dispose();
     this.clearRoute();
     this.renderer.dispose();
