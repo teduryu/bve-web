@@ -2,6 +2,7 @@ import {
   createDefaultPerformanceTable,
   createDefaultVehicleParameters,
   sampleForceCurve,
+  samplePerformanceParam,
   type LoadedVehicleSpec,
   type PerformanceTable,
   type VehicleParameters,
@@ -29,23 +30,54 @@ export interface TrainTelemetrySnapshot {
   atsPanel?: Int32Array;
   doorsClosed: boolean;
   doorsClosing: boolean;
-  /** Brake cylinder pressure (kPa) */
+  /** First-car brake cylinder pressure (kPa) */
   bcKpa: number;
   /** Main reservoir pressure (kPa) */
   mrKpa: number;
+  /** Equalizing reservoir pressure (kPa) */
+  erKpa: number;
+  /** Brake pipe pressure (kPa) */
+  bpKpa: number;
+  /** Straight air pipe pressure (kPa) */
+  sapKpa: number;
   /** Signed motor current (A): positive = powering, negative = regenerative braking */
   currentA: number;
-  /** Human-readable notch label (e.g. "P4", "N", "B3", "EB") */
+  /** Human-readable notch label (e.g. "P4", "N", "B3", "EB", "P2+B3") */
   notchLabel: string;
   reverserLabel: string;
 }
 
+export interface BrakeForceBreakdown {
+  requestedTotalN: number;
+  electricBrakeN: number;
+  pneumaticBrakeN: number;
+  motorBcKpa: number;
+  trailerBcKpa: number;
+  airSupplementActive: boolean;
+}
+
 const GRAVITY = 9.80665;
-const ROTARY_INERTIA_FACTOR = 1.07;
 const SERVICE_BRAKE_MAX_DECEL = 1.08; // ~3.9 km/h/s at B7 (rate=1.0)
+
+function stepRateLimited(
+  current: number,
+  target: number,
+  rateUp: number,
+  rateDown: number,
+  dt: number,
+): number {
+  const diff = target - current;
+  if (Math.abs(diff) <= 1) return target;
+  const maxStep = (diff > 0 ? rateUp : rateDown) * dt;
+  if (Math.abs(diff) <= maxStep) return target;
+  return current + Math.sign(diff) * maxStep;
+}
 
 /**
  * Pure TypeScript BVE 5/6 train longitudinal physics engine (fixed-step friendly, zero DOM deps).
+ * Implements ER/BP/SAP pneumatic pipes, [BcServo]/[AirSupplement] electro-pneumatic blending,
+ * FirstCar/LoadCompensating, brakePriority=false independent levers, RegenerationLimit,
+ * multi-column Current.csv & extended PerformanceCurve, and rotary inertia / Davis resistance.
  */
 export class TrainPhysicsEngine {
   readonly params: VehicleParameters;
@@ -61,12 +93,29 @@ export class TrainPhysicsEngine {
   private doorCloseRemainingSec = 0;
   private powerDelayRemainingSec = 0;
   private brakeDelayRemainingSec = 0;
+  private airSupplementDelayRemainingSec = 0;
+  private passengerLoadKg = 0;
+
+  private motorBcPressurePa = 0;
+  private trailerBcPressurePa = 0;
   private bcPressurePa = 0;
   private mrPressurePa = 780000;
+  private erPressurePa = 490000;
+  private bpPressurePa = 490000;
+  private sapPressurePa = 0;
   private compressorRunning = false;
   private currentA = 0;
   private effectiveBrakeNotch = 4;
   private atsPanel: Int32Array | undefined = undefined;
+
+  private lastBreakdown: BrakeForceBreakdown = {
+    requestedTotalN: 0,
+    electricBrakeN: 0,
+    pneumaticBrakeN: 0,
+    motorBcKpa: 0,
+    trailerBcKpa: 0,
+    airSupplementActive: false,
+  };
 
   constructor(spec?: Pick<LoadedVehicleSpec, 'parameters' | 'performance'>) {
     this.params = spec?.parameters ?? createDefaultVehicleParameters();
@@ -74,18 +123,100 @@ export class TrainPhysicsEngine {
     this.brakeNotch = Math.min(4, this.params.brakeNotchCount);
     this.effectiveBrakeNotch = this.brakeNotch;
     this.mrPressurePa = this.params.compressorUpperPa;
-    this.bcPressurePa = this.getTargetBcPressurePa();
+    this.erPressurePa = this.params.pneumatic.erNormalPa;
+    this.bpPressurePa = this.params.pneumatic.bpNormalPa;
+    this.initializePneumaticState();
   }
 
   get emergencyBrakeNotch(): number {
     return this.params.brakeNotchCount + 1;
   }
 
-  get totalMassKg(): number {
+  get tareMassKg(): number {
     return (
       this.params.motorcarWeightKg * this.params.motorcarCount +
       this.params.trailerWeightKg * this.params.trailerCount
     );
+  }
+
+  get totalMassKg(): number {
+    return this.tareMassKg + this.passengerLoadKg;
+  }
+
+  /** Effective mass including motorcar/trailer rotary inertia (passengers add translational mass only). */
+  get effectiveMassKg(): number {
+    const motorEff =
+      this.params.motorcarWeightKg *
+      this.params.motorcarCount *
+      this.params.dynamics.motorcarInertia;
+    const trailerEff =
+      this.params.trailerWeightKg *
+      this.params.trailerCount *
+      this.params.dynamics.trailerInertia;
+    return Math.max(10000, motorEff + trailerEff + this.passengerLoadKg);
+  }
+
+  /** Sets passenger load mass in kg (for V-17 LoadCompensating behavior). */
+  setPassengerLoadKg(kg: number): void {
+    this.passengerLoadKg = Math.max(0, Number.isFinite(kg) ? kg : 0);
+  }
+
+  getPassengerLoadKg(): number {
+    return this.passengerLoadKg;
+  }
+
+  getBrakeBreakdown(): BrakeForceBreakdown {
+    return { ...this.lastBreakdown };
+  }
+
+  private getLoadCompensationScale(): number {
+    if (!this.params.loadCompensating) return 1.0;
+    const tare = this.tareMassKg;
+    return tare > 0 ? this.totalMassKg / tare : 1.0;
+  }
+
+  private getTareEffectiveMassKg(): number {
+    const motorEff =
+      this.params.motorcarWeightKg *
+      this.params.motorcarCount *
+      this.params.dynamics.motorcarInertia;
+    const trailerEff =
+      this.params.trailerWeightKg *
+      this.params.trailerCount *
+      this.params.dynamics.trailerInertia;
+    return Math.max(10000, motorEff + trailerEff);
+  }
+
+  private getBrakeRate(brakeNotch = this.effectiveBrakeNotch): number {
+    const idx = Math.max(0, Math.min(this.params.bcPressureRates.length - 1, brakeNotch));
+    return this.params.bcPressureRates[idx] ?? 0;
+  }
+
+  private getTargetBcPressurePa(brakeNotch = this.effectiveBrakeNotch): number {
+    const rate = this.getBrakeRate(brakeNotch);
+    const loadScale = this.getLoadCompensationScale();
+    return Math.min(this.mrPressurePa * 0.95, this.params.maxBcPressurePa * rate * loadScale);
+  }
+
+  private initializePneumaticState(): void {
+    const rate = this.getBrakeRate(this.effectiveBrakeNotch);
+    const isEb = this.effectiveBrakeNotch >= this.emergencyBrakeNotch;
+    const initBc = this.getTargetBcPressurePa(this.effectiveBrakeNotch);
+    this.motorBcPressurePa = initBc;
+    this.trailerBcPressurePa = initBc;
+    this.bcPressurePa = initBc;
+    if (this.params.brakeControlType === 'cl' || this.params.brakeControlType === 'smee') {
+      const targetEr = isEb
+        ? 0
+        : Math.max(0, this.params.pneumatic.erNormalPa - 140000 * Math.min(1, rate));
+      this.erPressurePa = targetEr;
+      this.bpPressurePa = targetEr;
+    } else {
+      this.erPressurePa = isEb ? 0 : this.params.pneumatic.erNormalPa;
+      this.bpPressurePa = this.erPressurePa;
+    }
+    this.sapPressurePa =
+      this.params.brakeControlType === 'cl' || isEb ? 0 : initBc;
   }
 
   reset(distanceM: number, applyHoldingBrake = true): void {
@@ -99,8 +230,11 @@ export class TrainPhysicsEngine {
     this.doorCloseRemainingSec = 0;
     this.powerDelayRemainingSec = 0;
     this.brakeDelayRemainingSec = 0;
-    this.bcPressurePa = this.getTargetBcPressurePa();
+    this.airSupplementDelayRemainingSec = 0;
+    this.mrPressurePa = this.params.compressorUpperPa;
+    this.compressorRunning = false;
     this.currentA = 0;
+    this.initializePneumaticState();
   }
 
   setReverser(pos: ReverserPosition): void {
@@ -115,7 +249,9 @@ export class TrainPhysicsEngine {
       this.powerDelayRemainingSec = this.params.powerLeverDelaySec;
     }
     this.powerNotch = clamped;
-    if (clamped > 0) {
+    // V-10: Only auto-release brake when one-lever cab or brakePriority=true
+    const coupleHandles = this.params.isOneLeverCab || this.params.brakePriority;
+    if (clamped > 0 && coupleHandles) {
       if (this.brakeNotch > 0) this.brakeDelayRemainingSec = this.params.brakeLeverDelaySec;
       this.brakeNotch = 0;
       this.effectiveBrakeNotch = 0;
@@ -125,11 +261,16 @@ export class TrainPhysicsEngine {
   setBrakeNotch(notch: number): void {
     const clamped = Math.max(0, Math.min(this.emergencyBrakeNotch, Math.trunc(notch)));
     if (clamped !== this.brakeNotch) {
-      this.brakeDelayRemainingSec = clamped >= this.emergencyBrakeNotch ? 0 : this.params.brakeLeverDelaySec;
+      this.brakeDelayRemainingSec =
+        clamped >= this.emergencyBrakeNotch
+          ? 0
+          : this.params.brakeLeverDelaySec + this.params.bcServo.delaySec;
     }
     this.brakeNotch = clamped;
     this.effectiveBrakeNotch = clamped;
-    if (clamped > 0) {
+    // V-10: Preserve powerNotch on two-handle cab when brakePriority=false (unless EB)
+    const coupleHandles = this.params.isOneLeverCab || this.params.brakePriority;
+    if (clamped >= this.emergencyBrakeNotch || (clamped > 0 && coupleHandles)) {
       this.powerNotch = 0;
     }
   }
@@ -155,6 +296,7 @@ export class TrainPhysicsEngine {
     this.powerNotch = 0;
     this.brakeNotch = this.emergencyBrakeNotch;
     this.effectiveBrakeNotch = this.emergencyBrakeNotch;
+    this.brakeDelayRemainingSec = 0;
   }
 
   toggleDoors(): void {
@@ -186,12 +328,6 @@ export class TrainPhysicsEngine {
     }
   }
 
-  private getTargetBcPressurePa(brakeNotch = this.effectiveBrakeNotch): number {
-    const idx = Math.max(0, Math.min(this.params.bcPressureRates.length - 1, brakeNotch));
-    const rate = this.params.bcPressureRates[idx] ?? 0;
-    return this.params.maxBcPressurePa * rate;
-  }
-
   /**
    * Advances longitudinal train dynamics by `dt` seconds given current track gradient (‰) and curvature (1/m).
    */
@@ -217,37 +353,215 @@ export class TrainPhysicsEngine {
     if (this.brakeDelayRemainingSec > 0) {
       this.brakeDelayRemainingSec = Math.max(0, this.brakeDelayRemainingSec - safeDt);
     }
+    if (this.airSupplementDelayRemainingSec > 0) {
+      this.airSupplementDelayRemainingSec = Math.max(0, this.airSupplementDelayRemainingSec - safeDt);
+    }
 
-    const effPower = override?.powerNotch !== undefined
-      ? Math.max(0, Math.min(this.params.powerNotchCount, Math.trunc(override.powerNotch)))
-      : this.powerNotch;
-    const effBrake = override?.brakeNotch !== undefined
-      ? Math.max(this.brakeNotch, Math.min(this.emergencyBrakeNotch, Math.trunc(override.brakeNotch)))
-      : this.brakeNotch;
+    const effPower =
+      override?.powerNotch !== undefined
+        ? Math.max(0, Math.min(this.params.powerNotchCount, Math.trunc(override.powerNotch)))
+        : this.powerNotch;
+    const effBrake =
+      override?.brakeNotch !== undefined
+        ? Math.max(this.brakeNotch, Math.min(this.emergencyBrakeNotch, Math.trunc(override.brakeNotch)))
+        : this.brakeNotch;
     this.effectiveBrakeNotch = effBrake;
     if (override?.atsPanel) {
       this.atsPanel = override.atsPanel;
     }
 
-    // 1. Update pneumatic BC & MR pressure (after ECB lever delay; safety plugin overrides bypass lever delay)
     const pluginIntervening = effBrake > this.brakeNotch;
-    const targetBc = this.getTargetBcPressurePa(effBrake);
-    const prevBc = this.bcPressurePa;
-    if (this.brakeDelayRemainingSec <= 0 || pluginIntervening) {
-      const bcDiff = targetBc - this.bcPressurePa;
-      const bcTau = bcDiff >= 0 ? 0.12 : 0.16; // Pneumatic cylinder response time constant (s)
-      if (Math.abs(bcDiff) <= 250) {
-        this.bcPressurePa = targetBc;
-      } else {
-        this.bcPressurePa += bcDiff * (1 - Math.exp(-safeDt / bcTau));
+    const isEb = effBrake >= this.emergencyBrakeNotch;
+    const speedKmhAbs = Math.abs(this.speedMs) * 3.6;
+
+    // 1. Mass, inertia (V-20), and load compensation (V-17)
+    const massKg = Math.max(10000, this.totalMassKg);
+    const effMassKg = this.effectiveMassKg;
+    const loadScale = this.getLoadCompensationScale();
+    const maxServiceBrakeForceN =
+      this.getTareEffectiveMassKg() * SERVICE_BRAKE_MAX_DECEL * loadScale;
+
+    const requestedRate = this.getBrakeRate(effBrake);
+    const requestedBrakeForceN = maxServiceBrakeForceN * Math.max(0, requestedRate);
+    const brakeActive = effBrake > 0 && (this.brakeDelayRemainingSec <= 0 || pluginIntervening);
+
+    // 2. Compute electric (regenerative) braking force (V-04 & V-11)
+    const hasBrakeForceTable =
+      this.performance.brakeForce.length > 0 ||
+      (this.performance.brakeForceMax?.length ?? 0) > 0;
+    const brakeFrac = Math.min(1, effBrake / Math.max(1, this.params.brakeNotchCount));
+    const regenSpeedAllowed =
+      speedKmhAbs > 0.05 &&
+      (this.params.regenerationLimitKmh <= 0 || speedKmhAbs >= this.params.regenerationLimitKmh);
+
+    let electricBrakeN = 0;
+    if (brakeActive && !isEb && regenSpeedAllowed && hasBrakeForceTable) {
+      let perMotorBrakeN = 0;
+      if (this.performance.brakeForce.length > 0) {
+        const cols = this.performance.brakeForce[0]!.forcesN.length;
+        if (cols > 1) {
+          perMotorBrakeN = sampleForceCurve(this.performance.brakeForce, speedKmhAbs, effBrake);
+        } else {
+          perMotorBrakeN = sampleForceCurve(this.performance.brakeForce, speedKmhAbs, 1) * brakeFrac;
+        }
+      } else if (this.performance.brakeForceMax && this.performance.brakeForceMax.length > 0) {
+        perMotorBrakeN = sampleForceCurve(this.performance.brakeForceMax, speedKmhAbs, 1) * brakeFrac;
       }
+
+      if (this.performance.brakeForceMax && this.performance.brakeForceMax.length > 0) {
+        const capN = sampleForceCurve(this.performance.brakeForceMax, speedKmhAbs, 1);
+        perMotorBrakeN = Math.min(perMotorBrakeN, capN);
+      }
+      const paramForceMax = samplePerformanceParam(this.performance.params, 'forcemax', speedKmhAbs);
+      if (paramForceMax !== null) {
+        perMotorBrakeN = Math.min(perMotorBrakeN, Math.max(0, paramForceMax));
+      }
+
+      const electricCapN = Math.max(0, perMotorBrakeN) * this.params.motorcarCount;
+      electricBrakeN = Math.min(requestedBrakeForceN, electricCapN);
     }
 
-    // Air consumption when BC increases
-    if (this.bcPressurePa > prevBc) {
+    // 3. Update pneumatic pipes ER / BP / SAP and [BcServo] + [AirSupplement] (V-03 & V-17)
+    const pneu = this.params.pneumatic;
+    const prevMotorBc = this.motorBcPressurePa;
+    const prevTrailerBc = this.trailerBcPressurePa;
+    const prevEr = this.erPressurePa;
+    const prevBp = this.bpPressurePa;
+    const prevSap = this.sapPressurePa;
+
+    // 3a. ER & BP dynamics
+    let targetErPa = pneu.erNormalPa;
+    if (isEb) {
+      targetErPa = 0;
+    } else if (this.params.brakeControlType === 'cl' || this.params.brakeControlType === 'smee') {
+      targetErPa = Math.max(0, pneu.erNormalPa - 140000 * Math.min(1, requestedRate));
+    }
+    if (this.brakeDelayRemainingSec <= 0 || pluginIntervening || isEb) {
+      this.erPressurePa = stepRateLimited(
+        this.erPressurePa,
+        Math.min(this.mrPressurePa, targetErPa),
+        pneu.erRateUpPaPerSec,
+        pneu.erRateDownPaPerSec,
+        safeDt,
+      );
+      this.bpPressurePa = stepRateLimited(
+        this.bpPressurePa,
+        this.erPressurePa,
+        pneu.bpRateUpPaPerSec,
+        pneu.bpRateDownPaPerSec,
+        safeDt,
+      );
+    }
+
+    // 3b. SAP (Straight Air Pipe) dynamics
+    const maxAllowedBcPa = this.mrPressurePa * 0.95;
+    const fullTargetBcPa = Math.min(
+      maxAllowedBcPa,
+      this.params.maxBcPressurePa * Math.max(0, requestedRate) * loadScale,
+    );
+    const targetSapPa = this.params.brakeControlType === 'cl' || isEb ? 0 : fullTargetBcPa;
+    if (this.brakeDelayRemainingSec <= 0 || pluginIntervening || isEb) {
+      this.sapPressurePa = stepRateLimited(
+        this.sapPressurePa,
+        targetSapPa,
+        pneu.sapRateUpPaPerSec,
+        pneu.sapRateDownPaPerSec,
+        safeDt,
+      );
+    }
+
+    // 3c. Target Motor-car & Trailer-car BC pressures (FirstCar + Electro-Pneumatic Blending)
+    let targetMotorBcPa = fullTargetBcPa;
+    let targetTrailerBcPa = fullTargetBcPa;
+    let airSupplementActive = false;
+
+    if (this.params.brakeControlType === 'cl') {
+      const clBc = Math.min(
+        maxAllowedBcPa,
+        Math.max(0, (pneu.bpNormalPa - this.bpPressurePa) * pneu.brakeCylinderRatio) * loadScale,
+      );
+      targetMotorBcPa = clBc;
+      targetTrailerBcPa = clBc;
+    } else if (hasBrakeForceTable && brakeActive && !isEb) {
+      const pneumaticRequiredN = Math.max(0, requestedBrakeForceN - electricBrakeN);
+      const totalCars = Math.max(1, this.params.motorcarCount + this.params.trailerCount);
+      const trailerFrac = this.params.trailerCount / totalCars;
+      const motorFrac = this.params.motorcarCount / totalCars;
+      const trailerMaxAtFullServiceN = maxServiceBrakeForceN * trailerFrac;
+      const motorMaxAtFullServiceN = maxServiceBrakeForceN * motorFrac;
+
+      // Delayed blending (遅れ込め制御): trailer cars take pneumatic share first;
+      // motor cars receive air supplement only for any remainder beyond trailer capacity.
+      const trailerShareN = requestedBrakeForceN * trailerFrac;
+      const trailerPneumaticN = Math.min(trailerShareN, pneumaticRequiredN);
+      const motorPneumaticN = Math.max(0, pneumaticRequiredN - trailerPneumaticN);
+
+      targetTrailerBcPa =
+        trailerMaxAtFullServiceN > 0
+          ? Math.min(
+              maxAllowedBcPa,
+              (trailerPneumaticN / trailerMaxAtFullServiceN) * this.params.maxBcPressurePa * loadScale,
+            )
+          : 0;
+      targetMotorBcPa =
+        motorMaxAtFullServiceN > 0
+          ? Math.min(
+              maxAllowedBcPa,
+              (motorPneumaticN / motorMaxAtFullServiceN) * this.params.maxBcPressurePa * loadScale,
+            )
+          : 0;
+      airSupplementActive = electricBrakeN > 0 || (effBrake > 0 && !regenSpeedAllowed);
+    }
+
+    // 3d. Drive Motor/Trailer BC cylinders via [BcServo] / [AirSupplement] rate limits
+    if (this.brakeDelayRemainingSec <= 0 || pluginIntervening || isEb) {
+      const servo = this.params.bcServo;
+      const supp = this.params.airSupplement;
+      const rateUp = airSupplementActive
+        ? Math.min(servo.rateUpPaPerSec, supp.rateUpPaPerSec)
+        : servo.rateUpPaPerSec;
+      const rateDown = airSupplementActive
+        ? Math.min(servo.rateDownPaPerSec, supp.rateDownPaPerSec)
+        : servo.rateDownPaPerSec;
+
+      this.motorBcPressurePa = stepRateLimited(
+        this.motorBcPressurePa,
+        targetMotorBcPa,
+        rateUp,
+        rateDown,
+        safeDt,
+      );
+      this.trailerBcPressurePa = stepRateLimited(
+        this.trailerBcPressurePa,
+        targetTrailerBcPa,
+        rateUp,
+        rateDown,
+        safeDt,
+      );
+    }
+
+    // V-17: Cab gauge BC pressure reflects FirstCar ('M' vs 'T')
+    this.bcPressurePa =
+      this.params.firstCar === 'T' && this.params.trailerCount > 0
+        ? this.trailerBcPressurePa
+        : this.motorBcPressurePa;
+
+    // 3e. MR air consumption & compressor hysteresis
+    const totalCars = Math.max(1, this.params.motorcarCount + this.params.trailerCount);
+    const avgBcDelta =
+      ((Math.max(0, this.motorBcPressurePa - prevMotorBc) * this.params.motorcarCount +
+        Math.max(0, this.trailerBcPressurePa - prevTrailerBc) * this.params.trailerCount) /
+        totalCars);
+    const pipeRechargeDelta =
+      Math.max(0, this.erPressurePa - prevEr) * 0.05 +
+      Math.max(0, this.bpPressurePa - prevBp) * 0.08 +
+      Math.max(0, this.sapPressurePa - prevSap) * 0.04;
+    const airConsumedPa = avgBcDelta * 0.14 + pipeRechargeDelta;
+
+    if (airConsumedPa > 0) {
       this.mrPressurePa = Math.max(
         this.params.compressorLowerPa * 0.7,
-        this.mrPressurePa - (this.bcPressurePa - prevBc) * 0.14,
+        this.mrPressurePa - airConsumedPa,
       );
     }
     if (this.mrPressurePa <= this.params.compressorLowerPa) {
@@ -256,47 +570,76 @@ export class TrainPhysicsEngine {
       this.compressorRunning = false;
     }
     if (this.compressorRunning) {
-      this.mrPressurePa = Math.min(this.params.compressorUpperPa, this.mrPressurePa + 18000 * safeDt);
+      this.mrPressurePa = Math.min(
+        this.params.compressorUpperPa,
+        this.mrPressurePa + pneu.compressorRatePaPerSec * safeDt,
+      );
     }
 
-    // 2. Compute longitudinal forces
-    const massKg = Math.max(10000, this.totalMassKg);
-    const effMassKg = massKg * ROTARY_INERTIA_FACTOR;
-    const speedKmhAbs = Math.abs(this.speedMs) * 3.6;
-
-    // Traction force & signed motor current (+A powering, -A regenerative braking)
+    // 4. Compute longitudinal forces & signed motor current (V-04, V-10, V-11, V-13)
     let tractionN = 0;
     let targetCurrentA = 0;
     const powerAllowed =
       this.reverser !== 0 &&
       this.doorsClosed &&
       effPower > 0 &&
+      !isEb &&
       this.powerDelayRemainingSec <= 0 &&
       !(this.params.brakePriority && effBrake > 0);
 
     if (powerAllowed) {
-      const perMotorN = sampleForceCurve(this.performance.powerForce, speedKmhAbs, effPower);
-      tractionN = perMotorN * this.params.motorcarCount * this.reverser;
+      let perMotorN = sampleForceCurve(this.performance.powerForce, speedKmhAbs, effPower);
+      if (this.performance.powerForceMax && this.performance.powerForceMax.length > 0) {
+        perMotorN = Math.min(perMotorN, sampleForceCurve(this.performance.powerForceMax, speedKmhAbs, 1));
+      }
+      const paramForceMax = samplePerformanceParam(this.performance.params, 'forcemax', speedKmhAbs);
+      if (paramForceMax !== null) {
+        perMotorN = Math.min(perMotorN, Math.max(0, paramForceMax));
+      }
+      tractionN = Math.max(0, perMotorN) * this.params.motorcarCount * this.reverser;
+
       if (this.performance.powerCurrent.length > 0) {
         targetCurrentA = sampleForceCurve(this.performance.powerCurrent, speedKmhAbs, effPower);
       } else {
         targetCurrentA = Math.min(400, Math.abs(tractionN) / 480);
       }
-    } else if (
-      effBrake > 0 &&
-      effBrake < this.emergencyBrakeNotch &&
-      (this.brakeDelayRemainingSec <= 0 || pluginIntervening) &&
-      speedKmhAbs > 0.15
-    ) {
-      const brakeFrac = Math.min(1, effBrake / Math.max(1, this.params.brakeNotchCount));
+      if (this.performance.powerCurrentMax && this.performance.powerCurrentMax.length > 0) {
+        targetCurrentA = Math.min(
+          targetCurrentA,
+          sampleForceCurve(this.performance.powerCurrentMax, speedKmhAbs, 1),
+        );
+      }
+      const paramCurrMax = samplePerformanceParam(this.performance.params, 'currentmax', speedKmhAbs);
+      if (paramCurrMax !== null) {
+        targetCurrentA = Math.min(targetCurrentA, Math.max(0, paramCurrMax));
+      }
+      if (this.performance.powerCurrent0 && this.performance.powerCurrent0.length > 0) {
+        targetCurrentA = Math.max(
+          targetCurrentA,
+          sampleForceCurve(this.performance.powerCurrent0, speedKmhAbs, 1),
+        );
+      }
+    } else if (brakeActive && !isEb && regenSpeedAllowed) {
+      // V-11: RegenerationLimit applies even when Brake/Current.csv is present!
+      // V-13: Multi-column Brake/Current.csv indexes directly by brake notch; single-column scales by brakeFrac.
       if (this.performance.brakeCurrent.length > 0) {
-        // BVE 5/6 Brake/Current.csv already defines the low-speed taper down to 0 km/h
-        // so low-speed BrakeVol.csv channels (e.g. Ch 1 / Ch 0 at 6->0 km/h) sing smoothly to a stop.
-        const baseRegenA = sampleForceCurve(this.performance.brakeCurrent, speedKmhAbs, 1);
-        targetCurrentA = -baseRegenA * brakeFrac;
-      } else if (speedKmhAbs > this.params.regenerationLimitKmh) {
+        const cols = this.performance.brakeCurrent[0]!.forcesN.length;
+        let rawRegenA =
+          cols > 1
+            ? sampleForceCurve(this.performance.brakeCurrent, speedKmhAbs, effBrake)
+            : sampleForceCurve(this.performance.brakeCurrent, speedKmhAbs, 1) * brakeFrac;
+        if (this.performance.brakeCurrentMax && this.performance.brakeCurrentMax.length > 0) {
+          rawRegenA = Math.min(
+            rawRegenA,
+            sampleForceCurve(this.performance.brakeCurrentMax, speedKmhAbs, 1),
+          );
+        }
+        targetCurrentA = -Math.abs(rawRegenA);
+      } else {
         targetCurrentA = -220 * brakeFrac;
       }
+    } else if (this.performance.powerCurrent0 && this.performance.powerCurrent0.length > 0 && speedKmhAbs > 0.1) {
+      targetCurrentA = sampleForceCurve(this.performance.powerCurrent0, speedKmhAbs, 1);
     }
 
     const currTau = 0.16;
@@ -307,17 +650,34 @@ export class TrainPhysicsEngine {
     const sinTheta = gradientPermille / Math.sqrt(1e6 + gradientPermille * gradientPermille);
     const gravityN = -massKg * GRAVITY * sinTheta;
 
-    // Davis running resistance + curve resistance (always opposes velocity)
-    const totalCars = Math.max(1, this.params.motorcarCount + this.params.trailerCount);
+    // V-20: Davis running resistance + curve resistance from vehicle dynamics parameters
+    const dyn = this.params.dynamics;
     const massTons = massKg / 1000;
-    const rollingN = massTons * (13.0 + 0.22 * speedKmhAbs);
-    const aeroN = (0.028 + 0.004 * totalCars) * speedKmhAbs * speedKmhAbs;
-    const curveResN = massKg * GRAVITY * Math.min(0.015, 0.6 * Math.abs(curvature));
+    const rollingN = massTons * (dyn.resistanceA + dyn.resistanceB * speedKmhAbs);
+    const aeroCoeff = dyn.resistanceC !== null ? dyn.resistanceC : 0.028 + 0.004 * totalCars;
+    const aeroN = aeroCoeff * speedKmhAbs * speedKmhAbs;
+    const curveResN =
+      massKg * GRAVITY * Math.min(0.015, dyn.curveResistanceFactor * Math.abs(curvature));
     const passiveResN = rollingN + aeroN + curveResN;
 
-    // Brake force magnitude from BC pressure
-    const bcRatio = this.params.maxBcPressurePa > 0 ? this.bcPressurePa / this.params.maxBcPressurePa : 0;
-    const brakeMagN = effMassKg * SERVICE_BRAKE_MAX_DECEL * Math.max(0, bcRatio);
+    // Combined pneumatic + electric brake force
+    const avgBcPa =
+      (this.motorBcPressurePa * this.params.motorcarCount +
+        this.trailerBcPressurePa * this.params.trailerCount) /
+      totalCars;
+    const bcRatio = this.params.maxBcPressurePa > 0 ? avgBcPa / this.params.maxBcPressurePa : 0;
+    const baseServiceBrakeForceN = this.getTareEffectiveMassKg() * SERVICE_BRAKE_MAX_DECEL;
+    const pneumaticBrakeN = baseServiceBrakeForceN * Math.max(0, bcRatio);
+    const brakeMagN = pneumaticBrakeN + electricBrakeN;
+
+    this.lastBreakdown = {
+      requestedTotalN: requestedBrakeForceN,
+      electricBrakeN,
+      pneumaticBrakeN,
+      motorBcKpa: this.motorBcPressurePa / 1000,
+      trailerBcKpa: this.trailerBcPressurePa / 1000,
+      airSupplementActive,
+    };
 
     const drivingN = tractionN + gravityN;
 
@@ -354,7 +714,13 @@ export class TrainPhysicsEngine {
   getTelemetry(): TrainTelemetrySnapshot {
     const isEmergencyBrake = this.effectiveBrakeNotch >= this.emergencyBrakeNotch;
     let notchLabel = this.params.powerLabels[0] ?? '切';
-    if (this.powerNotch > 0) {
+    if (this.powerNotch > 0 && this.brakeNotch > 0) {
+      const pLbl = this.params.powerLabels[this.powerNotch] ?? `P${this.powerNotch}`;
+      const bLbl =
+        this.params.brakeLabels[this.brakeNotch] ??
+        (isEmergencyBrake ? 'EB' : `B${this.brakeNotch}`);
+      notchLabel = `${pLbl}+${bLbl}`;
+    } else if (this.powerNotch > 0) {
       notchLabel = this.params.powerLabels[this.powerNotch] ?? `P${this.powerNotch}`;
     } else if (this.brakeNotch > 0) {
       notchLabel =
@@ -363,7 +729,8 @@ export class TrainPhysicsEngine {
     }
 
     const revIdx = this.reverser + 1;
-    const reverserLabel = this.params.reverserLabels[revIdx] ?? (this.reverser > 0 ? '前' : this.reverser < 0 ? '後' : '切');
+    const reverserLabel =
+      this.params.reverserLabels[revIdx] ?? (this.reverser > 0 ? '前' : this.reverser < 0 ? '後' : '切');
 
     return {
       distanceM: this.distanceM,
@@ -380,6 +747,9 @@ export class TrainPhysicsEngine {
       doorsClosing: this.doorCloseRemainingSec > 0,
       bcKpa: this.bcPressurePa / 1000,
       mrKpa: this.mrPressurePa / 1000,
+      erKpa: this.erPressurePa / 1000,
+      bpKpa: this.bpPressurePa / 1000,
+      sapKpa: this.sapPressurePa / 1000,
       currentA: this.currentA,
       notchLabel,
       reverserLabel,

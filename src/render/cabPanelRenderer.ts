@@ -331,10 +331,29 @@ export function evaluatePanelSubject(
     case 'mr1':
       return extractDecimalDigit(t.mrKpa, 1);
     case 'er':
+      return t.erKpa;
+    case 'er100':
+      return extractDecimalDigit(t.erKpa, 100);
+    case 'er10':
+      return extractDecimalDigit(t.erKpa, 10);
+    case 'er1':
+      return extractDecimalDigit(t.erKpa, 1);
     case 'bp':
-      return Math.max(0, 490 - t.bcKpa * 0.4);
+      return t.bpKpa;
+    case 'bp100':
+      return extractDecimalDigit(t.bpKpa, 100);
+    case 'bp10':
+      return extractDecimalDigit(t.bpKpa, 10);
+    case 'bp1':
+      return extractDecimalDigit(t.bpKpa, 1);
     case 'sap':
-      return t.bcKpa;
+      return t.sapKpa;
+    case 'sap100':
+      return extractDecimalDigit(t.sapKpa, 100);
+    case 'sap10':
+      return extractDecimalDigit(t.sapKpa, 10);
+    case 'sap1':
+      return extractDecimalDigit(t.sapKpa, 1);
     case 'am':
     case 'current':
       return t.currentA;

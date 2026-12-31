@@ -4,8 +4,10 @@ import { parsePanelText } from './panel.ts';
 import { createDefaultVehicleParameters, parseVehicleParametersText } from './parameters.ts';
 import {
   createDefaultPerformanceTable,
+  parseCurrentTableCsv,
   parseForceTableCsv,
   parsePerformanceIndexText,
+  parsePerformanceParamsCsv,
 } from './performance.ts';
 import {
   parseMotorNoiseIndexText,
@@ -13,6 +15,7 @@ import {
   parseVehicleSoundText,
 } from './sound.ts';
 import type {
+  ForceCurveRow,
   LoadedVehicleSpec,
   MotorNoiseConfig,
   MotorNoiseTable,
@@ -36,6 +39,18 @@ async function loadOptionalMotorCsv(
   return parseMotorNoiseTableCsv(txt.text);
 }
 
+async function loadOptionalForceCsv(
+  vfs: VirtualFileSystem,
+  basePath: string,
+  relPath: string | null,
+): Promise<ForceCurveRow[]> {
+  if (!relPath) return [];
+  const resolved = resolveRelativePath(basePath, relPath);
+  if (!vfs.has(resolved)) return [];
+  const csv = await vfs.readText(resolved);
+  return parseForceTableCsv(csv.text);
+}
+
 /**
  * Loads a complete BVE 5/6 vehicle definition (`Vehicle 0.03 / 2.00`, `Parameters`,
  * `PerformanceCurve`, `Panel`, `Sound`, and `MotorNoise`) from a `VirtualFileSystem`.
@@ -46,7 +61,7 @@ export async function loadVehicleFromVfs(
 ): Promise<LoadedVehicleSpec> {
   const warnings: string[] = [];
   let parameters = createDefaultVehicleParameters();
-  let performance = createDefaultPerformanceTable();
+  const performance = createDefaultPerformanceTable();
   let panel: PanelConfig | null = null;
   let sound: VehicleSoundConfig | null = null;
   let motorNoise: MotorNoiseConfig | null = null;
@@ -85,24 +100,37 @@ export async function loadVehicleFromVfs(
         }
       }
       if (idx.brakeForcePath) {
-        const bfPath = resolveRelativePath(perfPath, idx.brakeForcePath);
-        if (vfs.has(bfPath)) {
-          const csv = await vfs.readText(bfPath);
-          performance.brakeForce = parseForceTableCsv(csv.text);
-        }
+        performance.brakeForce = await loadOptionalForceCsv(vfs, perfPath, idx.brakeForcePath);
       }
       if (idx.powerCurrentPath) {
         const pcPath = resolveRelativePath(perfPath, idx.powerCurrentPath);
         if (vfs.has(pcPath)) {
           const csv = await vfs.readText(pcPath);
-          performance.powerCurrent = parseForceTableCsv(csv.text);
+          const parsed = parseCurrentTableCsv(csv.text);
+          performance.powerCurrent = parsed.rows;
+          performance.powerCurrentCircuits = parsed.circuits;
         }
       }
       if (idx.brakeCurrentPath) {
         const bcPath = resolveRelativePath(perfPath, idx.brakeCurrentPath);
         if (vfs.has(bcPath)) {
           const csv = await vfs.readText(bcPath);
-          performance.brakeCurrent = parseForceTableCsv(csv.text);
+          const parsed = parseCurrentTableCsv(csv.text);
+          performance.brakeCurrent = parsed.rows;
+          performance.brakeCurrentCircuits = parsed.circuits;
+        }
+      }
+      performance.powerForceMax = await loadOptionalForceCsv(vfs, perfPath, idx.powerForceMaxPath);
+      performance.brakeForceMax = await loadOptionalForceCsv(vfs, perfPath, idx.brakeForceMaxPath);
+      performance.powerCurrentMax = await loadOptionalForceCsv(vfs, perfPath, idx.powerCurrentMaxPath);
+      performance.brakeCurrentMax = await loadOptionalForceCsv(vfs, perfPath, idx.brakeCurrentMaxPath);
+      performance.powerCurrent0 = await loadOptionalForceCsv(vfs, perfPath, idx.powerCurrent0Path);
+      performance.brakeCurrent0 = await loadOptionalForceCsv(vfs, perfPath, idx.brakeCurrent0Path);
+      if (idx.paramsPath) {
+        const pCsvPath = resolveRelativePath(perfPath, idx.paramsPath);
+        if (vfs.has(pCsvPath)) {
+          const csv = await vfs.readText(pCsvPath);
+          performance.params = parsePerformanceParamsCsv(csv.text);
         }
       }
     } else {

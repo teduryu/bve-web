@@ -22,7 +22,7 @@
 | **MS6** | **#13** | 運転台夜間ブレンド＆消失点・パネル完全化 | `V-01, V-02, V-05..08, V-14..16, V-18, V-19, V-21, R-14, R-20` (14) | 完了 |
 | **MS6** | **#14** | `PutBetween` 厳密化・GPUリーク・線形補間 | `R-04, R-11, R-12, R-15, R-19` (5) | 完了 |
 | **MS6** | **#15** | DirectX MSZIP/Shift-JIS・透過・`InstancedMesh` | `R-06..09, R-13` (5) | 完了 |
-| **MS7** | **#16** | 空気ブレーキ管（`ER`/`BP`/`SAP`）＆電空協調 | `V-03, V-04, V-10, V-11, V-13, V-17, V-20` (7) | 未着手 |
+| **MS7** | **#16** | 空気ブレーキ管（`ER`/`BP`/`SAP`）＆電空協調 | `V-03, V-04, V-10, V-11, V-13, V-17, V-20` (7) | 完了 |
 | **MS7** | **#17** | 粘着・空転再粘着・定速/抑速・運転台揺れ | `V-09, V-12` (2) | 未着手 |
 | **MS8** | **#18** | 地上子・保安装置・DLLブリッジ・BVE5キー操作 | `A-03, A-04, A-09, A-10, A-17` (5) | 未着手 |
 | **MS8** | **#19** | 駅停車・時刻表・AI列車挙動・シナリオ重み | `A-11..13, A-15, R-10` (5) | 未着手 |
@@ -61,24 +61,24 @@
 
 - [x] **V-01** [Critical / PR #13] `NighttimeImage` 読み込みと `CabIlluminance` に連動した昼夜ブレンド描画
 - [x] **V-02** [Critical / PR #13] `[This]` の `Center`/`Origin`/`Resolution`/`Perspective` に基づく消失点整合
-- [ ] **V-03** [Critical / PR #16] 空気ブレーキ管（`ER`/`BP`/`SAP`）および `[BcServo]`・`[AirSupplement]` 物理モデル実装
-- [ ] **V-04** [Critical / PR #16] `Brake/Force.csv` 電空協調ブレーキおよび拡張 `PerformanceCurve`（`Params.csv`, `ForceMax`, `CurrentMax`, `Current0`）対応
+- [x] **V-03** [Critical / PR #16] 空気ブレーキ管（`ER`/`BP`/`SAP`）および `[BcServo]`・`[AirSupplement]` 物理モデル実装
+- [x] **V-04** [Critical / PR #16] `Brake/Force.csv` 電空協調ブレーキおよび拡張 `PerformanceCurve`（`Params.csv`, `ForceMax`, `CurrentMax`, `Current0`）対応
 - [x] **V-05** [High / PR #13] `PanelDigitalNumber` の負値対応・夜間画像・透過色対応
 - [x] **V-06** [High / PR #13] `[Needle]` の `StopPin`/`Backstop`/`Tilt` 実装および `NaturalFreq` 28 rad/s 上限撤廃
 - [x] **V-07** [High / PR #13] パネル `Subject` 変数追加（`hour`, `min`, `sec`, `ms`, `constspeed`, `holdingbrake`, 桁分解 `kmph100`/`10`/`1`, `sec10`/`1`）
 - [x] **V-08** [High / PR #13] `[Timetable]` パネルセクションのパースおよび描画
 - [ ] **V-09** [High / PR #17] 粘着・空転再粘着・ジャーク制限・定速制御（`ConstantSpeedControl`）・抑速（`HoldingBrake`）・非対称応答遅延（`DelayUp`/`DelayDown`）
-- [ ] **V-10** [Medium / PR #16] `brakePriority = false` 時の力行・ブレーキノッチ独立制御
-- [ ] **V-11** [Medium / PR #16] `Brake/Current.csv` 存在時の `RegenerationLimit` 適用
+- [x] **V-10** [Medium / PR #16] `brakePriority = false` 時の力行・ブレーキノッチ独立制御
+- [x] **V-11** [Medium / PR #16] `Brake/Current.csv` 存在時の `RegenerationLimit` 適用
 - [ ] **V-12** [Medium / PR #17] `Irregularity` 連動の運転台左右揺れ・振動・加減速ピッチ
-- [ ] **V-13** [Medium / PR #16] `Current.csv` の `#a/#b/#c` 対応およびブレーキ電流多列対応
+- [x] **V-13** [Medium / PR #16] `Current.csv` の `#a/#b/#c` 対応およびブレーキ電流多列対応
 - [x] **V-14** [Medium / PR #13] `PanelDigitalGauge` の `Step` 離散化対応
 - [x] **V-15** [Low / PR #13] `[This]` と負レイヤ要素の描画順序適正化
 - [x] **V-16** [Low / PR #13] `panel.ts` の `#` インラインコメント除去
-- [ ] **V-17** [Low / PR #16] `FirstCar` / `LoadCompensating` パラメータ適用
+- [x] **V-17** [Low / PR #16] `FirstCar` / `LoadCompensating` パラメータ適用
 - [x] **V-18** [Low / PR #13] BMP 透過カラーキーの厳密一致判定
 - [x] **V-19** [Low / PR #13] `[OneLeverCab]` と `[Cab]` セクションの区別
-- [ ] **V-20** [Low / PR #16] 回転慣性係数・Davis 走行抵抗係数の車両パラメータ連動
+- [x] **V-20** [Low / PR #16] 回転慣性係数・Davis 走行抵抗係数の車両パラメータ連動
 - [x] **V-21** [Low / PR #13] 車両ファイルヘッダのバージョン/`:encoding` 安全処理
 
 ### 3. 音声エンジン・保安装置 (`IPlugin`)・駅停車・操作系 (`A-01`〜`A-18`)
