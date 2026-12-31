@@ -154,7 +154,7 @@ async function loadSelectedRouteInto3D(vfs: VirtualFileSystem, report: AuditRepo
 
     routeDistSlider.min = String(Math.floor(stats.minDistance));
     routeDistSlider.max = String(Math.ceil(stats.maxDistance));
-    routeDistSlider.value = String(Math.max(0, Math.floor(stats.minDistance)));
+    routeDistSlider.value = String(Math.round(stats.initialDistance));
 
     if (stats.stationStops.length > 0) {
       routeStationSelect.innerHTML =
