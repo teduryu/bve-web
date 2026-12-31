@@ -36,6 +36,35 @@ function splitCsvRow(line: string): string[] {
 }
 
 /**
+ * Parses a BVE time string (`HH:MM:SS` or `HH:MM`) into seconds since midnight.
+ * Returns `null` if empty, `"p"`, or invalid.
+ */
+export function parseBveTimeToSec(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/^['"]|['"]$/g, '');
+  if (!trimmed || trimmed.toLowerCase() === 'p') return null;
+  const parts = trimmed.split(':').map((p) => Number(p));
+  if (parts.length < 2 || parts.length > 3 || parts.some((n) => !Number.isFinite(n))) {
+    return null;
+  }
+  const h = parts[0]!;
+  const m = parts[1]!;
+  const s = parts[2] ?? 0;
+  return h * 3600 + m * 60 + s;
+}
+
+/**
+ * Formats seconds since midnight as `HH:MM:SS`.
+ */
+export function formatSecToBveTime(sec: number): string {
+  const normalized = ((Math.floor(sec) % 86400) + 86400) % 86400;
+  const h = Math.floor(normalized / 3600);
+  const m = Math.floor((normalized % 3600) / 60);
+  const s = normalized % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+/**
  * Parses a BVE `Structure List` CSV file (`key, relativeFilePath`).
  */
 export function parseStructureListText(
@@ -61,7 +90,8 @@ export function parseStructureListText(
 }
 
 /**
- * Parses a BVE `Station List` CSV file (`key, name, ...`).
+ * Parses a BVE `Station List 1.00 / 2.00` CSV file:
+ * `stationKey, stationText, arrivalTime, departureTime, stoppageTime, defaultTime, signalFlag, alightingTime, passengers, arrivalSoundKey, departureSoundKey, ...`
  */
 export function parseStationListText(text: string): Map<string, StationListEntry> {
   const map = new Map<string, StationListEntry>();
@@ -74,7 +104,30 @@ export function parseStationListText(text: string): Map<string, StationListEntry
     const key = cols[0]?.trim();
     if (!key) continue;
     const name = cols[1]?.trim() || key;
-    map.set(key.toLowerCase(), { key, name });
+    const arrRaw = cols[2]?.trim() ?? '';
+    const isPass = arrRaw.toLowerCase() === 'p';
+    const arrivalTimeSec = parseBveTimeToSec(arrRaw);
+    const departureTimeSec = parseBveTimeToSec(cols[3]);
+    const stopNum = Number(cols[4]);
+    const stoppageTimeSec = Number.isFinite(stopNum) && stopNum >= 0 ? stopNum : 20;
+    const defaultTimeSec = parseBveTimeToSec(cols[5]);
+    const sigNum = Number(cols[6]);
+    const signalFlag = Number.isFinite(sigNum) ? Math.trunc(sigNum) : 0;
+    const arrivalSoundKey = cols[9]?.trim() ? cols[9].trim().toLowerCase() : null;
+    const departureSoundKey = cols[10]?.trim() ? cols[10].trim().toLowerCase() : null;
+
+    map.set(key.toLowerCase(), {
+      key,
+      name,
+      arrivalTimeSec,
+      isPass,
+      departureTimeSec,
+      stoppageTimeSec,
+      defaultTimeSec,
+      signalFlag,
+      arrivalSoundKey,
+      departureSoundKey,
+    });
   }
 
   return map;

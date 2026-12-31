@@ -7,6 +7,22 @@ export interface StructureListEntry {
 export interface StationListEntry {
   key: string;
   name: string;
+  /** Arrival time in seconds since midnight, or null if unspecified / pass-through */
+  arrivalTimeSec: number | null;
+  /** True when arrivalTime column is "p" (pass-through station) */
+  isPass: boolean;
+  /** Departure time in seconds since midnight, or null if unspecified */
+  departureTimeSec: number | null;
+  /** Minimum dwell time in seconds */
+  stoppageTimeSec: number;
+  /** Default/initial clock time in seconds since midnight, if provided */
+  defaultTimeSec: number | null;
+  /** BVE signalFlag (0/1) */
+  signalFlag: number;
+  /** Optional route sound key played on arrival */
+  arrivalSoundKey: string | null;
+  /** Optional route sound key played before departure */
+  departureSoundKey: string | null;
 }
 
 export interface CurveEvent {
@@ -48,6 +64,10 @@ export interface StructurePlacement {
   /** Tilt mode (0=always horizontal, 1=follow gradient, 2=follow cant, 3=follow both) */
   tilt: number;
   span: number;
+  /** Optional second track key for `Structure.PutBetween(trackKey1, trackKey2, flag)` */
+  putBetweenTrackKey2?: string;
+  /** Optional flag for `Structure.PutBetween` (0=X/Y, 1=X only) */
+  putBetweenFlag?: number;
 }
 
 export interface RepeaterDefinition {
@@ -71,6 +91,48 @@ export interface StationStop {
   distance: number;
   stationKey: string;
   name: string;
+  /** Door side: -1 = left, 1 = right, 0 = none */
+  doorSide: number;
+  /** Stop position tolerance lower bound (m, typically negative e.g. -4) */
+  marginMin: number;
+  /** Stop position tolerance upper bound (m, typically positive e.g. +4) */
+  marginMax: number;
+  /** True if pass-through station */
+  isPass: boolean;
+  arrivalTimeSec: number | null;
+  departureTimeSec: number | null;
+  stoppageTimeSec: number;
+  defaultTimeSec: number | null;
+  arrivalSoundKey: string | null;
+  departureSoundKey: string | null;
+}
+
+export interface SectionEvent {
+  distance: number;
+  /** Signal aspect codes indexed by blocks-ahead-occupied count (0 = occupied, last = clear) */
+  aspects: number[];
+}
+
+export interface BeaconEvent {
+  distance: number;
+  /** BVE beacon type (0=ATS-SN approach, 1=ATS-SN immediate, 3+=ATC/custom) */
+  type: number;
+  /** Relative section index monitored by this beacon */
+  sectionIndex: number;
+  /** Optional integer payload (`SendData`) */
+  optional: number;
+}
+
+export interface PreTrainPassEvent {
+  distance: number;
+  /** Passage time of the preceding train in seconds since midnight */
+  timeSec: number;
+}
+
+export interface SpeedLimitEvent {
+  distance: number;
+  /** Speed limit in km/h, or null for `SpeedLimit.End()` */
+  limitKmh: number | null;
 }
 
 export interface FogEvent {
@@ -110,6 +172,13 @@ export interface ParsedRouteMap {
   sound3DPlacements: RouteSound3DPlacement[];
   rollingNoiseChanges: Array<{ distance: number; index: number }>;
   flangeNoiseChanges: Array<{ distance: number; index: number }>;
+  /** Signal aspect index -> speed limit (km/h) from `Signal.SpeedLimit(...)` */
+  signalSpeedLimits: Map<number, number>;
+  sections: SectionEvent[];
+  beacons: BeaconEvent[];
+  preTrainPasses: PreTrainPassEvent[];
+  speedLimits: SpeedLimitEvent[];
+  putBetweenCount: number;
   skippedPutBetweenCount: number;
   warnings: string[];
 }

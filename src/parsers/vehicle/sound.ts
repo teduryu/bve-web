@@ -26,6 +26,7 @@ export function parseVehicleSoundText(text: string, soundPath: string): VehicleS
     motor: new Map(),
     run: new Map(),
     flange: new Map(),
+    ats: new Map(),
     horn: {},
     brake: {},
     brakeHandle: {},
@@ -64,6 +65,9 @@ export function parseVehicleSoundText(text: string, soundPath: string): VehicleS
     } else if (section === 'flange') {
       const idx = Number.parseInt(key, 10);
       if (Number.isFinite(idx)) config.flange.set(idx, resolved);
+    } else if (section === 'ats') {
+      const idx = Number.parseInt(key, 10);
+      if (Number.isFinite(idx)) config.ats.set(idx, resolved);
     } else if (section === 'horn') {
       if (key === 'primary') config.horn.primary = resolved;
       else if (key === 'secondary') config.horn.secondary = resolved;
