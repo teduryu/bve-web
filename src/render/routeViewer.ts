@@ -103,6 +103,7 @@ export class RouteViewer3D {
   private readonly worldGroup = new THREE.Group();
   private readonly trackLinesGroup = new THREE.Group();
   private readonly structuresGroup = new THREE.Group();
+  private readonly instancedGroup = new THREE.Group();
   private readonly aiTrainsGroup = new THREE.Group();
   private readonly signalsGroup = new THREE.Group();
   private readonly cabPanel: CabPanelRenderer | null;
@@ -135,6 +136,9 @@ export class RouteViewer3D {
   private readonly modelCache = new Map<string, BuiltXModel | null>();
   private readonly pendingLoads = new Set<string>();
   private readonly activeInstances = new Map<number, ActiveInstance>();
+  private readonly activeInstancedMatrices = new Map<number, { structureKey: string; matrix: THREE.Matrix4 }>();
+  private instancedMeshes: THREE.InstancedMesh[] = [];
+  private instancedDirty = false;
   private readonly activeAiCars = new Map<string, { structureKey: string; object: THREE.Object3D }>();
   private readonly activeSignalMeshes = new Map<number, { structureKey: string; object: THREE.Object3D }>();
 
@@ -193,6 +197,7 @@ export class RouteViewer3D {
 
     this.worldGroup.add(this.trackLinesGroup);
     this.worldGroup.add(this.structuresGroup);
+    this.worldGroup.add(this.instancedGroup);
     this.worldGroup.add(this.aiTrainsGroup);
     this.worldGroup.add(this.signalsGroup);
     this.backgroundGroup.renderOrder = -1000;
@@ -487,7 +492,6 @@ export class RouteViewer3D {
       const built = await buildThreeGroupFromDirectX(ir, {
         modelPath: entry.filePath,
         textureLoader: activeLoader,
-        doubleSide: true,
       });
       if (this.disposed || this.vfs !== activeVfs) {
         built.dispose();
@@ -526,12 +530,18 @@ export class RouteViewer3D {
         this.activeInstances.delete(idx);
       }
     }
+    for (const idx of this.activeInstancedMatrices.keys()) {
+      if (idx < startIdx || idx >= endIdx) {
+        this.activeInstancedMatrices.delete(idx);
+        this.instancedDirty = true;
+      }
+    }
 
     let triggeredLoads = 0;
     const MAX_CONCURRENT_NEW_LOADS = 12;
 
     for (let i = startIdx; i < endIdx; i++) {
-      if (this.activeInstances.has(i)) continue;
+      if (this.activeInstances.has(i) || this.activeInstancedMatrices.has(i)) continue;
       const p: StructurePlacement = items[i]!;
       const cached = this.modelCache.get(p.structureKey);
 
@@ -545,9 +555,27 @@ export class RouteViewer3D {
 
       if (cached === null) continue;
 
+      const pose = this.alignment.sampleTrackChordPose(p.trackKey, p.distance, p.span);
+      const singleMesh =
+        p.putBetweenTrackKey2 === undefined &&
+        cached.group.children.length === 1 &&
+        cached.group.children[0] instanceof THREE.Mesh &&
+        !Array.isArray((cached.group.children[0] as THREE.Mesh).material)
+          ? (cached.group.children[0] as THREE.Mesh)
+          : null;
+
+      if (singleMesh && singleMesh.matrixAutoUpdate) {
+        const worldMat = placementToThreeMatrix(pose, p);
+        this.activeInstancedMatrices.set(i, {
+          structureKey: p.structureKey,
+          matrix: worldMat,
+        });
+        this.instancedDirty = true;
+        continue;
+      }
+
       const clone = cached.group.clone(true);
       const ownedGeometries: THREE.BufferGeometry[] = [];
-      const pose = this.alignment.sampleTrackChordPose(p.trackKey, p.distance, p.span);
       if (p.putBetweenTrackKey2 !== undefined) {
         const span = Math.max(1, p.span || 25);
         const p1Start = this.alignment.sampleTrackPose(p.trackKey, p.distance);
@@ -604,6 +632,52 @@ export class RouteViewer3D {
 
       this.structuresGroup.add(clone);
       this.activeInstances.set(i, { placementIndex: i, object: clone, ownedGeometries });
+    }
+
+    if (this.instancedDirty) {
+      this.rebuildInstancedMeshes();
+    }
+  }
+
+  private clearInstancedMeshes(): void {
+    for (const im of this.instancedMeshes) {
+      this.instancedGroup.remove(im);
+      im.dispose();
+    }
+    this.instancedMeshes = [];
+  }
+
+  private rebuildInstancedMeshes(): void {
+    this.instancedDirty = false;
+    this.clearInstancedMeshes();
+    if (this.activeInstancedMatrices.size === 0) return;
+
+    const buckets = new Map<string, THREE.Matrix4[]>();
+    for (const entry of this.activeInstancedMatrices.values()) {
+      let list = buckets.get(entry.structureKey);
+      if (!list) {
+        list = [];
+        buckets.set(entry.structureKey, list);
+      }
+      list.push(entry.matrix);
+    }
+
+    for (const [structKey, matrices] of buckets) {
+      const cached = this.modelCache.get(structKey);
+      if (!cached || cached.group.children.length !== 1) continue;
+      const mesh = cached.group.children[0];
+      if (!(mesh instanceof THREE.Mesh) || Array.isArray(mesh.material)) continue;
+
+      const im = new THREE.InstancedMesh(mesh.geometry, mesh.material, matrices.length);
+      im.name = `Instanced_${structKey}`;
+      im.renderOrder = mesh.renderOrder;
+      for (let idx = 0; idx < matrices.length; idx++) {
+        im.setMatrixAt(idx, matrices[idx]!);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingSphere();
+      this.instancedGroup.add(im);
+      this.instancedMeshes.push(im);
     }
   }
 
@@ -899,7 +973,7 @@ export class RouteViewer3D {
       curveRadius: Math.abs(pose.curvature) > 1e-6 ? Math.round(1 / pose.curvature) : 0,
       gradientPermille: pose.gradientPermille,
       cantMm: Math.round(pose.cant * 1000),
-      visibleInstances: this.activeInstances.size,
+      visibleInstances: this.activeInstances.size + this.activeInstancedMatrices.size,
       cachedModels,
       failedModels,
       totalPlacements: this.expanded.items.length,
@@ -1040,6 +1114,9 @@ export class RouteViewer3D {
       }
     }
     this.activeInstances.clear();
+    this.activeInstancedMatrices.clear();
+    this.instancedDirty = false;
+    this.clearInstancedMeshes();
     for (const entry of this.activeAiCars.values()) {
       this.aiTrainsGroup.remove(entry.object);
     }

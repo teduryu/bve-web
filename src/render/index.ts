@@ -11,7 +11,7 @@ export {
   type PanelSubjectContext,
   type PanelViewportLayout,
 } from './cabPanelRenderer.ts';
-export { VfsTextureLoader, type TextureLoadResult } from './textureLoader.ts';
+export { classifyTextureAlpha, VfsTextureLoader, type TextureAlphaMode, type TextureLoadResult } from './textureLoader.ts';
 export {
   buildThreeGroupFromDirectX,
   type BuiltXModel,

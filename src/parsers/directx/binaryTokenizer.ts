@@ -39,13 +39,29 @@ const KEYWORD_NAMES: Readonly<Record<number, string>> = {
   52: 'array',
 };
 
-const asciiDecoder = new TextDecoder('utf-8');
+const utf8StrictDecoder = new TextDecoder('utf-8', { fatal: true });
+const sjisDecoder = new TextDecoder('shift_jis');
+
+const MSZIP_DICT_SIZE = 32768;
+
+/**
+ * Decodes DirectX binary `.x` strings (texture filenames, frame/mesh names).
+ * Tries strict UTF-8 first and falls back to Shift_JIS (CP932) for Japanese BVE add-ons.
+ */
+export function decodeDirectXBinaryString(bytes: Uint8Array): string {
+  try {
+    return utf8StrictDecoder.decode(bytes);
+  } catch {
+    return sjisDecoder.decode(bytes);
+  }
+}
 
 /**
  * Decompresses the MSZIP payload following the 16-byte `xof 0303tzip0032` / `bzip0032` header.
  * DirectX MSZIP layout:
- * - 4-byte uint32 total uncompressed size (or header word)
+ * - Optional 2-byte or 4-byte header prefix
  * - Repeated blocks: [2-byte uncompressedLen][2-byte compressedLen]['C','K'][raw deflate bytes]
+ * Maintains the 32KB sliding dictionary across consecutive CK blocks (R-09).
  */
 export function decompressDirectXMszip(payload: Uint8Array): Uint8Array {
   if (payload.length < 8) {
@@ -72,6 +88,9 @@ export function decompressDirectXMszip(payload: Uint8Array): Uint8Array {
     offset = 0;
   }
 
+  // Rolling 32KB sliding dictionary shared between consecutive MSZIP blocks
+  let prevDict: Uint8Array | undefined;
+
   while (offset + 6 <= payload.length) {
     const compLen = view.getUint16(offset + 2, true);
     const sig0 = payload[offset + 4];
@@ -83,8 +102,22 @@ export function decompressDirectXMszip(payload: Uint8Array): Uint8Array {
     const deflateLen = Math.max(0, compLen - 2);
     const dataEnd = Math.min(payload.length, dataStart + deflateLen);
     const compressed = payload.subarray(dataStart, dataEnd);
-    const inflated = inflateSync(compressed);
+    const inflated = inflateSync(compressed, prevDict ? { dictionary: prevDict } : undefined);
     chunks.push(inflated);
+
+    // Update 32KB sliding dictionary with the tail of previous dict + newly inflated block
+    if (inflated.length >= MSZIP_DICT_SIZE) {
+      prevDict = inflated.subarray(inflated.length - MSZIP_DICT_SIZE);
+    } else if (prevDict) {
+      const keep = Math.min(prevDict.length, MSZIP_DICT_SIZE - inflated.length);
+      const nextDict = new Uint8Array(keep + inflated.length);
+      nextDict.set(prevDict.subarray(prevDict.length - keep), 0);
+      nextDict.set(inflated, keep);
+      prevDict = nextDict;
+    } else {
+      prevDict = inflated;
+    }
+
     offset = dataStart + deflateLen;
   }
 
@@ -124,7 +157,7 @@ export function tokenizeDirectXBinary(body: Uint8Array, floatBits: 32 | 64): XTo
       const len = view.getUint32(offset, true);
       offset += 4;
       if (!ensure(len)) break;
-      const str = asciiDecoder.decode(body.subarray(offset, offset + len));
+      const str = decodeDirectXBinaryString(body.subarray(offset, offset + len));
       offset += len;
       tokens.push({ kind: 'ident', value: str, line: tokenIndex });
     } else if (tokId === TOKEN_STRING) {
@@ -132,7 +165,7 @@ export function tokenizeDirectXBinary(body: Uint8Array, floatBits: 32 | 64): XTo
       const len = view.getUint32(offset, true);
       offset += 4;
       if (!ensure(len)) break;
-      const str = asciiDecoder.decode(body.subarray(offset, offset + len));
+      const str = decodeDirectXBinaryString(body.subarray(offset, offset + len));
       offset += len;
       tokens.push({ kind: 'string', value: str, line: tokenIndex });
       // Binary TOKEN_STRING is followed by a 2-byte terminator token (TOKEN_SEMICOLON or TOKEN_COMMA)
