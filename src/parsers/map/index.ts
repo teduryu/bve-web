@@ -1,21 +1,41 @@
-export { evaluateMapExpr, type ExprEnv, type ExprValue } from './expression.ts';
+export {
+  createSeededRng,
+  evaluateMapExpr,
+  hashStringSeed,
+  type ExprEnv,
+  type ExprValue,
+} from './expression.ts';
+export {
+  RouteEnvironmentSampler,
+  lightDirectionToThreePosition,
+  type SampledFog,
+} from './environment.ts';
 export {
   formatSecToBveTime,
-  parseBveTimeToSec,
+  getDataStartLineIndex,
   parseAiTrainFileText,
+  parseBveHeaderLine,
+  parseBveTimeToSec,
   parseSignalListText,
   parseStationListText,
   parseStructureListText,
 } from './lists.ts';
 export { parseRouteMapFromVfs } from './parser.ts';
 export type {
+  AdhesionEvent,
   AiTrainCar,
   AiTrainDefinition,
   AiTrainStop,
   BeaconEvent,
+  BveFileHeader,
+  CabIlluminanceEvent,
   CurveEvent,
   FogEvent,
   GradientEvent,
+  IrregularityEvent,
+  JointNoiseEvent,
+  LightColorEvent,
+  LightDirectionEvent,
   LightState,
   ParsedRouteMap,
   PreTrainPassEvent,

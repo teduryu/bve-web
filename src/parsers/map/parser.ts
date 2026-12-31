@@ -1,10 +1,32 @@
 import { resolveRelativePath, type VirtualFileSystem } from '../../vfs/index.ts';
-import { evaluateMapExpr, splitMapArgs, type ExprEnv, type ExprValue } from './expression.ts';
-import { parseAiTrainFileText, parseBveTimeToSec, parseSignalListText, parseStationListText, parseStructureListText } from './lists.ts';
+import {
+  createSeededRng,
+  evaluateMapExpr,
+  hashStringSeed,
+  splitMapArgs,
+  type ExprEnv,
+  type ExprValue,
+} from './expression.ts';
+import {
+  getDataStartLineIndex,
+  parseAiTrainFileText,
+  parseBveHeaderLine,
+  parseBveTimeToSec,
+  parseSignalListText,
+  parseStationListText,
+  parseStructureListText,
+} from './lists.ts';
 import type {
+  AdhesionEvent,
+  BveFileHeader,
+  CabIlluminanceEvent,
   CurveEvent,
   FogEvent,
   GradientEvent,
+  IrregularityEvent,
+  JointNoiseEvent,
+  LightColorEvent,
+  LightDirectionEvent,
   LightState,
   ParsedRouteMap,
   RepeaterDefinition,
@@ -87,19 +109,28 @@ function splitStatements(body: string): string[] {
  * Evaluates a string/key/path argument supporting both BVE Map 2.02 quoted strings / `$vars`
  * and BVE Map 1.00 unquoted identifiers, filenames (e.g. `Structures_exp.txt`), and Japanese keys.
  */
+function isSingleQuotedLiteral(s: string): boolean {
+  if (s.length < 2) return false;
+  const q = s[0];
+  if (q !== "'" && q !== '"') return false;
+  for (let i = 1; i < s.length - 1; i++) {
+    if (s[i] === q && s[i - 1] !== '\\') {
+      return false;
+    }
+  }
+  return s[s.length - 1] === q;
+}
+
 function evalStringOrRaw(raw: string | undefined, env: ExprEnv): string {
   if (raw === undefined) return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
 
-  if (
-    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
-    (trimmed.startsWith('"') && trimmed.endsWith('"'))
-  ) {
+  if (isSingleQuotedLiteral(trimmed)) {
     return trimmed.slice(1, -1).trim();
   }
 
-  if (trimmed.startsWith('$')) {
+  if (trimmed.startsWith('$') || trimmed.startsWith("'") || trimmed.startsWith('"')) {
     return String(evaluateMapExpr(trimmed, env)).trim();
   }
 
@@ -127,7 +158,7 @@ function normalizeTrackKey(raw: string): string {
 function parseSoundListText(text: string, listPath: string): Map<string, string> {
   const result = new Map<string, string>();
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-  for (let i = 1; i < lines.length; i++) {
+  for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
     const line = lines[i]!.trim();
     if (!line || line.startsWith('#') || line.startsWith(';')) continue;
     const parts = line.split(',');
@@ -157,8 +188,16 @@ export async function parseRouteMapFromVfs(
   const placements: StructurePlacement[] = [];
   const repeaters: RepeaterDefinition[] = [];
   const activeRepeaters = new Map<string, RepeaterDefinition>();
+  let header: BveFileHeader | null = null;
   const fogs: FogEvent[] = [];
+  const lightAmbients: LightColorEvent[] = [];
+  const lightDiffuses: LightColorEvent[] = [];
+  const lightDirections: LightDirectionEvent[] = [];
   const backgrounds: Array<{ distance: number; structureKey: string }> = [];
+  const cabIlluminances: CabIlluminanceEvent[] = [];
+  const jointNoises: JointNoiseEvent[] = [];
+  const adhesions: AdhesionEvent[] = [];
+  const irregularities: IrregularityEvent[] = [];
   const sounds = new Map<string, string>();
   const sounds3D = new Map<string, string>();
   const soundTriggers: RouteSoundTrigger[] = [];
@@ -189,6 +228,7 @@ export async function parseRouteMapFromVfs(
   const env: ExprEnv = {
     distance: 0,
     variables: new Map<string, ExprValue>(),
+    rng: createSeededRng(hashStringSeed(entryMapPath.toLowerCase())),
   };
 
   function recordDistance(d: number): void {
@@ -210,7 +250,15 @@ export async function parseRouteMapFromVfs(
     scannedFiles.push(mapPath);
     const decoded = await vfs.readText(mapPath);
     const lines = decoded.text.replace(/^\uFEFF/, '').split(/\r?\n/);
-    const body = stripComments(lines.slice(1).join('\n'));
+    const parsedHeader = parseBveHeaderLine(lines[0] ?? '');
+    if (mapPath === entryMapPath) {
+      header = parsedHeader;
+      if (!parsedHeader) {
+        warnings.push(`Map file missing BveTs header: ${mapPath}`);
+      }
+    }
+    const startLine = getDataStartLineIndex(lines);
+    const body = stripComments(lines.slice(startLine).join('\n'));
     const statements = splitStatements(body);
 
     for (const stmt of statements) {
@@ -453,7 +501,10 @@ export async function parseRouteMapFromVfs(
             const density = end > start ? Math.min(0.02, 2.0 / (end - start)) : 0;
             fogs.push({
               distance: d,
+              kind: 'linear',
               density,
+              start,
+              end,
               r: evalNumArg(rawArgs, 2, env, 200) / 255,
               g: evalNumArg(rawArgs, 3, env, 215) / 255,
               b: evalNumArg(rawArgs, 4, env, 235) / 255,
@@ -524,33 +575,38 @@ export async function parseRouteMapFromVfs(
           continue;
         }
 
-        // Light / Fog / Background
+        // Light / Fog / Background / CabIlluminance / JointNoise / Adhesion / Irregularity
         if (root === 'light') {
           if (sub1 === 'ambient') {
-            light.ambient = [
-              evalNumArg(rawArgs, 0, env, 0.55),
-              evalNumArg(rawArgs, 1, env, 0.55),
-              evalNumArg(rawArgs, 2, env, 0.6),
-            ];
+            const r = evalNumArg(rawArgs, 0, env, 0.55);
+            const g = evalNumArg(rawArgs, 1, env, 0.55);
+            const b = evalNumArg(rawArgs, 2, env, 0.6);
+            if (lightAmbients.length === 0) light.ambient = [r, g, b];
+            lightAmbients.push({ distance: d, r, g, b });
           } else if (sub1 === 'diffuse') {
-            light.diffuse = [
-              evalNumArg(rawArgs, 0, env, 0.95),
-              evalNumArg(rawArgs, 1, env, 0.95),
-              evalNumArg(rawArgs, 2, env, 0.9),
-            ];
+            const r = evalNumArg(rawArgs, 0, env, 0.95);
+            const g = evalNumArg(rawArgs, 1, env, 0.95);
+            const b = evalNumArg(rawArgs, 2, env, 0.9);
+            if (lightDiffuses.length === 0) light.diffuse = [r, g, b];
+            lightDiffuses.push({ distance: d, r, g, b });
           } else if (sub1 === 'direction') {
-            light.direction = [evalNumArg(rawArgs, 0, env, 0.6), evalNumArg(rawArgs, 1, env, 0.4)];
+            const pitch = evalNumArg(rawArgs, 0, env, 0.5236);
+            const yaw = evalNumArg(rawArgs, 1, env, 0.7854);
+            if (lightDirections.length === 0) light.direction = [pitch, yaw];
+            lightDirections.push({ distance: d, pitch, yaw });
           }
           continue;
         }
 
         if (root === 'fog' && sub1 === 'interpolate') {
+          const prevFog = fogs.length > 0 ? fogs[fogs.length - 1] : undefined;
           fogs.push({
             distance: d,
-            density: evalNumArg(rawArgs, 0, env, 0.0005),
-            r: evalNumArg(rawArgs, 1, env, 0.78),
-            g: evalNumArg(rawArgs, 2, env, 0.85),
-            b: evalNumArg(rawArgs, 3, env, 0.92),
+            kind: 'exp',
+            density: rawArgs.length > 0 ? evalNumArg(rawArgs, 0, env, 0.0005) : (prevFog?.density ?? 0.0005),
+            r: rawArgs.length > 1 ? evalNumArg(rawArgs, 1, env, 0.78) : (prevFog?.r ?? 0.78),
+            g: rawArgs.length > 2 ? evalNumArg(rawArgs, 2, env, 0.85) : (prevFog?.g ?? 0.85),
+            b: rawArgs.length > 3 ? evalNumArg(rawArgs, 3, env, 0.92) : (prevFog?.b ?? 0.92),
           });
           continue;
         }
@@ -558,6 +614,55 @@ export async function parseRouteMapFromVfs(
         if (root === 'background' && sub1 === 'change') {
           const bgKey = evalStringOrRaw(rawArgs[0], env).toLowerCase();
           if (bgKey) backgrounds.push({ distance: d, structureKey: bgKey });
+          continue;
+        }
+
+        if (root === 'cabilluminance') {
+          if (sub1 === 'set') {
+            cabIlluminances.push({
+              distance: d,
+              value: evalNumArg(rawArgs, 0, env, 1),
+              interpolate: false,
+            });
+          } else if (sub1 === 'interpolate') {
+            const prevVal = cabIlluminances.length > 0 ? cabIlluminances[cabIlluminances.length - 1]!.value : 1;
+            cabIlluminances.push({
+              distance: d,
+              value: rawArgs.length > 0 ? evalNumArg(rawArgs, 0, env, prevVal) : prevVal,
+              interpolate: true,
+            });
+          }
+          continue;
+        }
+
+        if (root === 'jointnoise' && sub1 === 'play') {
+          jointNoises.push({
+            distance: d,
+            index: Math.trunc(evalNumArg(rawArgs, 0, env, 0)),
+          });
+          continue;
+        }
+
+        if (root === 'adhesion' && sub1 === 'change') {
+          adhesions.push({
+            distance: d,
+            a: evalNumArg(rawArgs, 0, env, 0.25),
+            b: evalNumArg(rawArgs, 1, env, 0),
+            c: evalNumArg(rawArgs, 2, env, 0),
+          });
+          continue;
+        }
+
+        if (root === 'irregularity' && sub1 === 'change') {
+          irregularities.push({
+            distance: d,
+            x: evalNumArg(rawArgs, 0, env, 0),
+            y: evalNumArg(rawArgs, 1, env, 0),
+            r: evalNumArg(rawArgs, 2, env, 0),
+            lx: evalNumArg(rawArgs, 3, env, 50),
+            ly: evalNumArg(rawArgs, 4, env, 50),
+            lr: evalNumArg(rawArgs, 5, env, 50),
+          });
           continue;
         }
 
@@ -822,7 +927,14 @@ export async function parseRouteMapFromVfs(
   trackOffsets.sort((a, b) => a.distance - b.distance);
   stationStops.sort((a, b) => a.distance - b.distance);
   fogs.sort((a, b) => a.distance - b.distance);
+  lightAmbients.sort((a, b) => a.distance - b.distance);
+  lightDiffuses.sort((a, b) => a.distance - b.distance);
+  lightDirections.sort((a, b) => a.distance - b.distance);
   backgrounds.sort((a, b) => a.distance - b.distance);
+  cabIlluminances.sort((a, b) => a.distance - b.distance);
+  jointNoises.sort((a, b) => a.distance - b.distance);
+  adhesions.sort((a, b) => a.distance - b.distance);
+  irregularities.sort((a, b) => a.distance - b.distance);
   soundTriggers.sort((a, b) => a.distance - b.distance);
   sound3DPlacements.sort((a, b) => a.distance - b.distance);
   rollingNoiseChanges.sort((a, b) => a.distance - b.distance);
@@ -839,6 +951,7 @@ export async function parseRouteMapFromVfs(
 
   return {
     entryPath: entryMapPath,
+    header,
     scannedFiles,
     minDistance,
     maxDistance,
@@ -853,7 +966,14 @@ export async function parseRouteMapFromVfs(
     repeaters,
     fogs,
     light,
+    lightAmbients,
+    lightDiffuses,
+    lightDirections,
     backgrounds,
+    cabIlluminances,
+    jointNoises,
+    adhesions,
+    irregularities,
     sounds,
     sounds3D,
     soundTriggers,

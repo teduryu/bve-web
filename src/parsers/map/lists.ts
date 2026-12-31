@@ -1,5 +1,40 @@
-import { resolveRelativePath } from '../../vfs/index.ts';
-import type { AiTrainCar, SignalAspectListEntry, StationListEntry, StructureListEntry } from './types.ts';
+import { normalizeEncodingLabel, resolveRelativePath } from '../../vfs/index.ts';
+import type {
+  AiTrainCar,
+  BveFileHeader,
+  SignalAspectListEntry,
+  StationListEntry,
+  StructureListEntry,
+} from './types.ts';
+
+/**
+ * Parses a BVE file header line such as `BveTs Map 2.02:shift_jis` or `BveTs Structure List 1.00`.
+ * Returns `null` if the line is not a recognized BVE header.
+ */
+export function parseBveHeaderLine(line: string): BveFileHeader | null {
+  const cleaned = line.replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return null;
+  const match = /^bvets\s+([a-z0-9\s]+?)\s+(\d+(?:\.\d+)*)(?:\s*:\s*([a-zA-Z0-9._-]+))?\s*$/i.exec(
+    cleaned,
+  );
+  if (!match?.[1] || !match[2]) return null;
+  return {
+    kind: match[1].trim().replace(/\s+/g, ' ').toLowerCase(),
+    version: match[2],
+    encoding: match[3] ? normalizeEncodingLabel(match[3]) : null,
+    raw: cleaned,
+  };
+}
+
+/**
+ * Returns `1` when line 0 is a `BveTs ...` header line (and should be skipped for data parsing),
+ * or `0` when the file omits a header line so line 0 is not silently dropped.
+ */
+export function getDataStartLineIndex(lines: string[]): number {
+  const first = (lines[0] ?? '').replace(/^\uFEFF/, '').trim();
+  if (!first) return 0;
+  return /^bvets\b/i.test(first) ? 1 : 0;
+}
 
 function stripListComment(line: string): string {
   let inQuote = false;
@@ -74,8 +109,7 @@ export function parseStructureListText(
   const map = new Map<string, StructureListEntry>();
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
 
-  // Line 0 is the `BveTs Structure List ...` header
-  for (let i = 1; i < lines.length; i++) {
+  for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
     const cleaned = stripListComment(lines[i]!).trim();
     if (!cleaned) continue;
     const cols = splitCsvRow(cleaned);
@@ -97,7 +131,7 @@ export function parseStationListText(text: string): Map<string, StationListEntry
   const map = new Map<string, StationListEntry>();
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
 
-  for (let i = 1; i < lines.length; i++) {
+  for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
     const cleaned = stripListComment(lines[i]!).trim();
     if (!cleaned) continue;
     const cols = splitCsvRow(cleaned);
@@ -133,7 +167,6 @@ export function parseStationListText(text: string): Map<string, StationListEntry
   return map;
 }
 
-
 /**
  * Parses a BVE `bvets train 0.01 / 1.00` file (`[structure]` blocks with key, distance, z, span).
  */
@@ -155,7 +188,7 @@ export function parseAiTrainFileText(text: string): AiTrainCar[] {
     cur = {};
   };
 
-  for (let i = 1; i < lines.length; i++) {
+  for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
     const raw = lines[i]!.split(';')[0]!.split('#')[0]!.trim();
     if (!raw) continue;
     if (raw.startsWith('[') && raw.endsWith(']')) {
@@ -185,7 +218,7 @@ export function parseAiTrainFileText(text: string): AiTrainCar[] {
 export function parseSignalListText(text: string): Map<string, SignalAspectListEntry> {
   const map = new Map<string, SignalAspectListEntry>();
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-  for (let i = 1; i < lines.length; i++) {
+  for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
     const cleaned = stripListComment(lines[i]!).trim();
     if (!cleaned) continue;
     const cols = splitCsvRow(cleaned);
