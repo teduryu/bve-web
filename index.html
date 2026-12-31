@@ -3,15 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>bve-web — MS0 シナリオ診断 &amp; .x 3D プレビューア</title>
+    <title>bve-web — BVE 5/6 3D 路線ビューア (MS1) &amp; 診断ツール</title>
   </head>
   <body>
     <div id="app">
       <header class="topbar">
         <div>
-          <h1>bve-web <span class="badge">MS0 Auditor + .x Viewer</span></h1>
+          <h1>bve-web <span class="badge">MS1 Route Viewer</span></h1>
           <p class="subtitle">
-            BVE Trainsim 5 / 6 シナリオをローカルのまま解析し、Map 構文・DirectX .x 3D プレビュー・音声/画像容量・ATS DLL / BveEX 依存を診断します。
+            BVE Trainsim 5 / 6 シナリオをローカルのまま読み込み、3D 路線ビューア・DirectX .x 単体プレビュー・シナリオ診断を行います。
           </p>
         </div>
         <div class="privacy-note">完全クライアント実行（データ送信なし）</div>
@@ -41,35 +41,88 @@
         <button id="btn-export-json" class="btn" type="button">診断レポート JSON を保存</button>
       </section>
 
-      <section id="viewer-panel" class="card viewer-panel hidden">
+      <nav id="mode-tabs" class="mode-tabs hidden" role="tablist">
+        <button id="tab-route" class="tab-btn active" type="button" role="tab" aria-selected="true">
+          3D 路線ビューア (MS1)
+        </button>
+        <button id="tab-audit" class="tab-btn" type="button" role="tab" aria-selected="false">
+          シナリオ診断 &amp; .x 単体プレビュー (MS0)
+        </button>
+      </nav>
+
+      <!-- MS1 3D Route Viewer Tab -->
+      <section id="route-panel" class="card route-panel hidden">
         <div class="viewer-header">
-          <h2>DirectX .x 3D プレビューア（txt 形式 + PNG/BMP/JPG/DDS）</h2>
+          <h2>3D 路線ビューア（運転台視点・ストリーミング描画）</h2>
           <div class="viewer-toggles">
+            <button id="btn-route-play" class="btn primary btn-sm" type="button">▶ 走行再生</button>
             <label class="toggle-chip">
-              <input id="chk-wireframe" type="checkbox" />
-              ワイヤーフレーム
+              速度:
+              <input id="route-speed-slider" type="range" min="10" max="130" step="5" value="60" />
+              <span id="route-speed-label">60 km/h</span>
             </label>
             <label class="toggle-chip">
-              <input id="chk-doubleside" type="checkbox" checked />
-              両面表示
+              描画距離:
+              <select id="route-draw-dist" class="select-sm">
+                <option value="300">300 m</option>
+                <option value="550" selected>550 m</option>
+                <option value="900">900 m</option>
+                <option value="1200">1200 m</option>
+              </select>
             </label>
-            <button id="btn-reset-cam" class="btn btn-sm" type="button">カメラリセット</button>
+            <button id="btn-route-reset-view" class="btn btn-sm" type="button">正面視点へ戻す</button>
           </div>
         </div>
-        <div class="viewer-controls">
-          <input
-            id="x-filter-input"
-            type="search"
-            class="text-input"
-            placeholder="モデルをパス検索（例: rail, pole, station, tokyu）"
-          />
-          <select id="x-model-select"></select>
+
+        <div class="route-scrub-row">
+          <input id="route-dist-slider" type="range" min="0" max="1000" step="1" value="0" />
+          <select id="route-station-select" class="select-sm" title="駅へジャンプ">
+            <option value="">駅ジャンプ…</option>
+          </select>
         </div>
-        <div id="x-viewport" class="x-viewport"></div>
-        <div id="x-model-stats" class="viewer-stats">モデルを選択するとここに統計情報が表示されます。</div>
+
+        <div class="route-viewport-wrap">
+          <div id="route-viewport" class="route-viewport"></div>
+          <div id="route-hud" class="route-hud">路線を読み込んでいます...</div>
+        </div>
+
+        <div id="route-summary" class="viewer-stats">
+          マウスドラッグで視点回転・ダブルクリックで正面へ戻ります。
+        </div>
       </section>
 
-      <main id="report-root" class="report-root hidden"></main>
+      <!-- MS0 Audit & Single .x Viewer Tab -->
+      <div id="audit-tab-pane" class="hidden">
+        <section id="viewer-panel" class="card viewer-panel hidden">
+          <div class="viewer-header">
+            <h2>DirectX .x 3D プレビューア（txt 形式 + PNG/BMP/JPG/DDS）</h2>
+            <div class="viewer-toggles">
+              <label class="toggle-chip">
+                <input id="chk-wireframe" type="checkbox" />
+                ワイヤーフレーム
+              </label>
+              <label class="toggle-chip">
+                <input id="chk-doubleside" type="checkbox" checked />
+                両面表示
+              </label>
+              <button id="btn-reset-cam" class="btn btn-sm" type="button">カメラリセット</button>
+            </div>
+          </div>
+          <div class="viewer-controls">
+            <input
+              id="x-filter-input"
+              type="search"
+              class="text-input"
+              placeholder="モデルをパス検索（例: rail, pole, station, tokyu）"
+            />
+            <select id="x-model-select"></select>
+          </div>
+          <div id="x-viewport" class="x-viewport"></div>
+          <div id="x-model-stats" class="viewer-stats">モデルを選択するとここに統計情報が表示されます。</div>
+        </section>
+
+        <main id="report-root" class="report-root hidden"></main>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
