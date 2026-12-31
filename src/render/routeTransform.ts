@@ -82,3 +82,74 @@ export function placementToThreeMatrix(
 export function bvePositionToThree(pose: Pick<TrackPose, 'x' | 'y' | 'z'>): THREE.Vector3 {
   return new THREE.Vector3(pose.x, pose.y, -pose.z);
 }
+
+export interface PutBetweenParams {
+  span: number;
+  startRelX: number;
+  startRelY: number;
+  endRelX: number;
+  endRelY: number;
+  /** 0 = deform X and shear Y between tracks; 1 = X only */
+  flag: number;
+}
+
+/**
+ * Deforms a single local vertex `(vx, vy, vzThree)` for BVE `Structure.PutBetween(track1, track2, flag)`.
+ * Handles signed lateral spans (track2 on left or right), asymmetric tapering along `zBve = -vzThree`,
+ * and vertical Y-shearing between track elevations when `flag === 0`.
+ */
+export function deformPutBetweenVertex(
+  vx: number,
+  vy: number,
+  vzThree: number,
+  params: PutBetweenParams,
+): [number, number] {
+  if (Math.abs(params.startRelX) < 0.05) return [vx, vy];
+  const span = Math.max(0.1, params.span);
+  const zBve = -vzThree;
+  const t = Math.max(0, Math.min(1, zBve / span));
+  const targetRelX = params.startRelX + (params.endRelX - params.startRelX) * t;
+  const ratioX = Math.max(0.1, Math.min(5.0, targetRelX / params.startRelX));
+  const newX = vx * ratioX;
+
+  let newY = vy;
+  if (params.flag === 0) {
+    const u = vx / params.startRelX;
+    const targetRelY = params.startRelY + (params.endRelY - params.startRelY) * t;
+    newY = vy + u * targetRelY;
+  }
+
+  return [newX, newY];
+}
+
+/**
+ * Fail-safe BVE signal aspect structure key resolver:
+ * 1. Exact aspect match if defined
+ * 2. Nearest more-restrictive (lower) defined aspect <= requested aspect
+ * 3. Lowest defined aspect key if none is <= requested aspect
+ */
+export function resolveSignalAspectStructureKey(
+  aspectStructureKeys: ReadonlyMap<number, string>,
+  aspect: number,
+): string | undefined {
+  const exact = aspectStructureKeys.get(aspect);
+  if (exact !== undefined) return exact;
+
+  let bestLowerKey = -Infinity;
+  let bestLowerVal: string | undefined;
+  let minKey = Infinity;
+  let minVal: string | undefined;
+
+  for (const [k, v] of aspectStructureKeys) {
+    if (k <= aspect && k > bestLowerKey) {
+      bestLowerKey = k;
+      bestLowerVal = v;
+    }
+    if (k < minKey) {
+      minKey = k;
+      minVal = v;
+    }
+  }
+
+  return bestLowerVal ?? minVal;
+}

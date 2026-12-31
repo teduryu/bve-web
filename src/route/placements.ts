@@ -6,9 +6,12 @@ export interface ExpandedRoutePlacements {
   explicitCount: number;
   repeaterInstanceCount: number;
   unresolvedKeyCount: number;
+  /** Number of repeaters that hit `MAX_INSTANCES_PER_REPEATER` */
+  truncatedRepeaterCount: number;
+  warnings: string[];
 }
 
-const MAX_INSTANCES_PER_REPEATER = 25000;
+const MAX_INSTANCES_PER_REPEATER = 50000;
 
 /**
  * Expands all `Repeater` definitions into concrete `StructurePlacement` records,
@@ -16,9 +19,11 @@ const MAX_INSTANCES_PER_REPEATER = 25000;
  */
 export function expandRoutePlacements(map: ParsedRouteMap): ExpandedRoutePlacements {
   const items: StructurePlacement[] = [];
+  const warnings: string[] = [];
   let explicitCount = 0;
   let repeaterInstanceCount = 0;
   let unresolvedKeyCount = 0;
+  let truncatedRepeaterCount = 0;
 
   for (const p of map.placements) {
     if (!map.structures.has(p.structureKey)) {
@@ -32,12 +37,13 @@ export function expandRoutePlacements(map: ParsedRouteMap): ExpandedRoutePlaceme
   for (const rep of map.repeaters) {
     if (rep.structureKeys.length === 0) continue;
     const endD = rep.endDistance ?? map.maxDistance;
-    const interval = Math.max(0.5, rep.interval);
+    const interval = Math.max(0.1, rep.interval);
     if (endD < rep.startDistance) continue;
 
     let stepIdx = 0;
+    let d = rep.startDistance;
     for (
-      let d = rep.startDistance;
+      ;
       (endD > rep.startDistance ? d < endD - 1e-6 : d <= endD + 1e-6) && stepIdx < MAX_INSTANCES_PER_REPEATER;
       d += interval, stepIdx += 1
     ) {
@@ -61,6 +67,13 @@ export function expandRoutePlacements(map: ParsedRouteMap): ExpandedRoutePlaceme
       });
       repeaterInstanceCount += 1;
     }
+
+    if (stepIdx >= MAX_INSTANCES_PER_REPEATER && d < endD - 1e-6) {
+      truncatedRepeaterCount += 1;
+      warnings.push(
+        `Repeater '${rep.key}' reached ${MAX_INSTANCES_PER_REPEATER} instance limit at ${d.toFixed(1)}m (end=${endD.toFixed(1)}m).`,
+      );
+    }
   }
 
   items.sort((a, b) => a.distance - b.distance);
@@ -70,6 +83,8 @@ export function expandRoutePlacements(map: ParsedRouteMap): ExpandedRoutePlaceme
     explicitCount,
     repeaterInstanceCount,
     unresolvedKeyCount,
+    truncatedRepeaterCount,
+    warnings,
   };
 }
 

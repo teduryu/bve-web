@@ -53,6 +53,10 @@ export interface TrackOffsetEvent {
   x?: number;
   y?: number;
   cant?: number;
+  /** Optional curve radius (m) for `Track[].X/Y.Interpolate(v, radius)` or `Track.Position` */
+  radius?: number;
+  /** Optional vertical curve radius (m) for `Track[].Position(x, y, radiusX, radiusY)` */
+  radiusY?: number;
 }
 
 export interface StructurePlacement {

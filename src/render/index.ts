@@ -20,8 +20,11 @@ export {
 export { XPreviewViewport, type PreviewLoadSummary } from './xPreviewViewport.ts';
 export {
   bvePositionToThree,
+  deformPutBetweenVertex,
   placementToThreeMatrix,
+  resolveSignalAspectStructureKey,
   trackPoseToThreeMatrix,
+  type PutBetweenParams,
 } from './routeTransform.ts';
 export {
   RouteViewer3D,

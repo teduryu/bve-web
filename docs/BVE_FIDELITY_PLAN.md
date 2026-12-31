@@ -20,7 +20,7 @@
 | :---: | :---: | :--- | :--- | :---: |
 | **MS6** | **#12** | マップ環境イベント＆パーサ基盤 | `R-01, R-02, R-03, R-05, R-16, R-17, R-18, R-21` (8) | 完了 |
 | **MS6** | **#13** | 運転台夜間ブレンド＆消失点・パネル完全化 | `V-01, V-02, V-05..08, V-14..16, V-18, V-19, V-21, R-14, R-20` (14) | 完了 |
-| **MS6** | **#14** | `PutBetween` 厳密化・GPUリーク・線形補間 | `R-04, R-11, R-12, R-15, R-19` (5) | 未着手 |
+| **MS6** | **#14** | `PutBetween` 厳密化・GPUリーク・線形補間 | `R-04, R-11, R-12, R-15, R-19` (5) | 完了 |
 | **MS6** | **#15** | DirectX MSZIP/Shift-JIS・透過・`InstancedMesh` | `R-06..09, R-13` (5) | 未着手 |
 | **MS7** | **#16** | 空気ブレーキ管（`ER`/`BP`/`SAP`）＆電空協調 | `V-03, V-04, V-10, V-11, V-13, V-17, V-20` (7) | 未着手 |
 | **MS7** | **#17** | 粘着・空転再粘着・定速/抑速・運転台揺れ | `V-09, V-12` (2) | 未着手 |
@@ -38,22 +38,22 @@
 - [x] **R-01** [Critical / PR #12] `Background.Change` の背景スカイボックス描画（カメラ追従・世界方位固定・無フォグ・最背面）
 - [x] **R-02** [Critical / PR #12] `Fog.Interpolate` 距離線形補間および `Legacy.Fog` 線形フォグ対応
 - [x] **R-03** [Critical / PR #12] `Light.Direction` の適用および `Light.Ambient`/`Diffuse`/`Direction` の距離イベント化
-- [ ] **R-04** [Critical / PR #14] `Structure.PutBetween` の非対称テーパ・中点・`flag=0` Y軸せん断修正＋アンロード時 `geometry.dispose()`
+- [x] **R-04** [Critical / PR #14] `Structure.PutBetween` の非対称テーパ・中点・`flag=0` Y軸せん断修正＋アンロード時 `geometry.dispose()`
 - [x] **R-05** [High / PR #12] `CabIlluminance.Set`/`Interpolate`・`JointNoise.Play`・`Adhesion.Change`・`Irregularity.Change` のマップ構文パース
 - [ ] **R-06** [High / PR #15] マテリアル透過・`alphaTest`・`depthWrite`/`renderOrder`・BMPカラーキー透過の適正化
 - [ ] **R-07** [High / PR #15] `InstancedMesh` 導入およびマテリアル重複排除によるドローコール最適化
 - [ ] **R-08** [High / PR #15] `doubleSide: true` 全モデル強制の解除（背面カリング適正化）
 - [ ] **R-09** [High / PR #15] MSZIP（`tzip`/`bzip`）の32KBスライディング辞書引き継ぎ＋バイナリ文字列の Shift-JIS フォールバック
 - [ ] **R-10** [High / PR #19] AI `Train[]` の車両 `z` オフセット反映および進行方向向き計算修正
-- [ ] **R-11** [Medium / PR #14] `Track[].X/Y/Cant.Interpolate` および `Track.Position` の `radius`・関数引数対応
-- [ ] **R-12** [Medium / PR #14] `sampleTrackPose` の動的 `dStep` 化（急曲線・短区間精度向上）
+- [x] **R-11** [Medium / PR #14] `Track[].X/Y/Cant.Interpolate` および `Track.Position` の `radius`・関数引数対応
+- [x] **R-12** [Medium / PR #14] `sampleTrackPose` の動的 `dStep` 化（急曲線・短区間精度向上）
 - [ ] **R-13** [Medium / PR #15] `MeshVertexColors` の頂点アルファ `vc.a` 反映
 - [x] **R-14** [Medium / PR #13] `RouteViewer3D` の `viewPoint.z` 反映およびカメラ `near`/`far` 比最適化
-- [ ] **R-15** [Medium / PR #14] `Repeater.interval` 0.5m下限緩和および `MAX_INSTANCES_PER_REPEATER` 無言打ち切り改善
+- [x] **R-15** [Medium / PR #14] `Repeater.interval` 0.5m下限緩和および `MAX_INSTANCES_PER_REPEATER` 無言打ち切り改善
 - [x] **R-16** [Medium / PR #12] `evalStringOrRaw` の文字列結合式（`'prefix_' + $i` 等）評価対応
 - [x] **R-17** [Medium / PR #12] マップヘッダのバージョン/`:encoding` 解析とヘッダ省略ファイルの安全読み込み
 - [x] **R-18** [Low / PR #12] マップ式 `rand()` のシード決定性導入
-- [ ] **R-19** [Low / PR #14] `Signal` 現示未一致時の安全なフォールバック改善
+- [x] **R-19** [Low / PR #14] `Signal` 現示未一致時の安全なフォールバック改善
 - [x] **R-20** [Low / PR #13] `eyeY = 2.35` ハードコードの車両パラメータ連動化
 - [x] **R-21** [Low / PR #12] 各種リストファイルヘッダの安全な判定・読み込み
 
