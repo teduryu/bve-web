@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { trackPoseToThreeMatrix } from '../src/render/routeTransform.ts';
 import { evaluateMapExpr, parseRouteMapFromVfs } from '../src/parsers/map/index.ts';
 import { placementToThreeMatrix } from '../src/render/index.ts';
 import { expandRoutePlacements, lowerBoundPlacement, RouteAlignment } from '../src/route/index.ts';
@@ -165,5 +166,28 @@ Repeater[Rail0].End();
 
     // Without chord orientation, R=350m over 25m has a ~0.89m lateral step; with chord, < 0.02m.
     expect(gap).toBeLessThan(0.02);
+  });
+
+  it('banks positive cant inward (clockwise looking forward) on right curves', () => {
+    const mat = trackPoseToThreeMatrix(
+      {
+        s: 0,
+        x: 0,
+        y: 0,
+        z: 0,
+        yaw: 0,
+        pitch: 0,
+        roll: 0.1, // Positive cant on R > 0 right curve
+        curvature: 1 / 350,
+        gradientPermille: 0,
+        cant: 0.105,
+      },
+      3,
+    );
+    const up = new THREE.Vector3(0, 1, 0).applyMatrix4(mat);
+    const right = new THREE.Vector3(1, 0, 0).applyMatrix4(mat);
+    // Looking forward (-Z), top of train tilts RIGHT (+X) and right rail drops DOWN (-Y)
+    expect(up.x).toBeGreaterThan(0.05);
+    expect(right.y).toBeLessThan(-0.05);
   });
 });

@@ -3,6 +3,8 @@ import type { ForceCurveRow, PerformanceTable } from './types.ts';
 export interface ParsedPerformanceIndex {
   powerForcePath: string | null;
   brakeForcePath: string | null;
+  powerCurrentPath: string | null;
+  brakeCurrentPath: string | null;
 }
 
 /**
@@ -13,6 +15,8 @@ export function parsePerformanceIndexText(text: string): ParsedPerformanceIndex 
   let section = '';
   let powerForcePath: string | null = null;
   let brakeForcePath: string | null = null;
+  let powerCurrentPath: string | null = null;
+  let brakeCurrentPath: string | null = null;
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -32,10 +36,14 @@ export function parsePerformanceIndexText(text: string): ParsedPerformanceIndex 
       powerForcePath = val;
     } else if (section === 'brake' && key === 'force' && val) {
       brakeForcePath = val;
+    } else if (section === 'power' && key === 'current' && val) {
+      powerCurrentPath = val;
+    } else if (section === 'brake' && key === 'current' && val) {
+      brakeCurrentPath = val;
     }
   }
 
-  return { powerForcePath, brakeForcePath };
+  return { powerForcePath, brakeForcePath, powerCurrentPath, brakeCurrentPath };
 }
 
 /**
@@ -109,5 +117,7 @@ export function createDefaultPerformanceTable(): PerformanceTable {
       { speedKmh: 120, forcesN: [0, 2000, 6000, 12000] },
     ],
     brakeForce: [],
+    powerCurrent: [],
+    brakeCurrent: [],
   };
 }

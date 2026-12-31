@@ -21,6 +21,14 @@ export interface VehicleParameters {
   compressorUpperPa: number;
   compressorLowerPa: number;
   brakePriority: boolean;
+  /** MainCircuit lever delay before traction ramps (s) */
+  powerLeverDelaySec: number;
+  /** ECB lever delay before BC pressure responds (s) */
+  brakeLeverDelaySec: number;
+  /** Minimum speed (km/h) for regenerative braking */
+  regenerationLimitKmh: number;
+  /** Door closing duration (s) */
+  doorCloseTimeSec: number;
   /** Cab camera viewpoint offset in meters relative to railhead centerline */
   viewPoint: { x: number; y: number; z: number };
 }
@@ -34,6 +42,8 @@ export interface ForceCurveRow {
 export interface PerformanceTable {
   powerForce: ForceCurveRow[];
   brakeForce: ForceCurveRow[];
+  powerCurrent: ForceCurveRow[];
+  brakeCurrent: ForceCurveRow[];
 }
 
 export interface PanelBaseConfig {

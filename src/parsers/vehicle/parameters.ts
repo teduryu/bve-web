@@ -20,6 +20,10 @@ export function createDefaultVehicleParameters(): VehicleParameters {
     compressorUpperPa: 780000,
     compressorLowerPa: 640000,
     brakePriority: true,
+    powerLeverDelaySec: 0.25,
+    brakeLeverDelaySec: 0.15,
+    regenerationLimitKmh: 5.0,
+    doorCloseTimeSec: 2.5,
     viewPoint: { x: -0.75, y: 2.4, z: -0.8 },
   };
 }
@@ -82,12 +86,18 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
           .map((s) => Number(s.trim()))
           .filter((n) => Number.isFinite(n));
         if (nums.length >= 2) params.bcPressureRates = nums;
+      } else if (key === 'leverdelay') {
+        params.brakeLeverDelaySec = Math.max(0, parseNum(val, params.brakeLeverDelaySec));
       }
     } else if (section === 'compressor') {
       if (key === 'upperpressure') params.compressorUpperPa = Math.max(200000, parseNum(val, 780000));
       else if (key === 'lowerpressure') params.compressorLowerPa = Math.max(100000, parseNum(val, 640000));
     } else if (section === 'maincircuit') {
       if (key === 'brakepriority') params.brakePriority = val.toLowerCase() !== 'false';
+      else if (key === 'leverdelay') params.powerLeverDelaySec = Math.max(0, parseNum(val, params.powerLeverDelaySec));
+      else if (key === 'regenerationlimit') params.regenerationLimitKmh = Math.max(0, parseNum(val, params.regenerationLimitKmh));
+    } else if (section === 'door') {
+      if (key === 'closetime') params.doorCloseTimeSec = Math.max(0, parseNum(val, params.doorCloseTimeSec));
     } else if (section === 'viewpoint') {
       if (key === 'x') params.viewPoint.x = parseNum(val, params.viewPoint.x);
       else if (key === 'y') params.viewPoint.y = parseNum(val, params.viewPoint.y);

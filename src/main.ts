@@ -169,7 +169,7 @@ function updateRouteHud(hud: RouteHudState): void {
   btnRevOff.classList.toggle('primary', t.reverser === 0);
   btnRevFwd.classList.toggle('primary', t.reverser === 1);
   btnNotchEb.classList.toggle('active-eb', t.isEmergencyBrake);
-  btnDoors.textContent = t.doorsClosed ? 'ドア: 閉' : 'ドア: 開';
+  btnDoors.textContent = t.doorsClosed ? 'ドア: 閉' : t.doorsClosing ? 'ドア: 閉扉中…' : 'ドア: 開';
 }
 
 function ensureRouteViewer(): RouteViewer3D {
@@ -607,8 +607,21 @@ window.addEventListener('keydown', (e) => {
     routeViewer.trainPhysics.setPowerNotch(0);
     routeViewer.trainPhysics.setBrakeNotch(0);
     routeViewer.notifyPhysicsChanged();
-  } else if (key === 'q' || key === '/' || e.code === 'Space') {
+  } else if (key === 'q' || key === ',') {
     e.preventDefault();
+    routeViewer.audioEngine.unlock();
+    const curB = routeViewer.trainPhysics.getTelemetry().brakeNotch;
+    if (curB > 0) routeViewer.trainPhysics.setBrakeNotch(curB - 1);
+    routeViewer.notifyPhysicsChanged();
+  } else if (key === '.') {
+    e.preventDefault();
+    routeViewer.audioEngine.unlock();
+    const curB = routeViewer.trainPhysics.getTelemetry().brakeNotch;
+    routeViewer.trainPhysics.setBrakeNotch(curB + 1);
+    routeViewer.notifyPhysicsChanged();
+  } else if (key === '/' || key === '1' || e.code === 'Space') {
+    e.preventDefault();
+    routeViewer.audioEngine.unlock();
     routeViewer.trainPhysics.applyEmergencyBrake();
     routeViewer.notifyPhysicsChanged();
   } else if (e.key === 'ArrowUp') {

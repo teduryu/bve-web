@@ -265,4 +265,34 @@ describe('MS2 TrainPhysicsEngine', () => {
     expect(engine.getTelemetry().powerNotch).toBe(0);
     expect(engine.getTelemetry().isEmergencyBrake).toBe(true);
   });
+
+  it('applies LeverDelay, negative regenerative current above RegenerationLimit, and door close timer', () => {
+    const engine = new TrainPhysicsEngine();
+    engine.reset(0, false);
+
+    // Door close timer: opening is instant, closing transitions via doorsClosing -> doorsClosed
+    engine.toggleDoors();
+    expect(engine.getTelemetry().doorsClosed).toBe(false);
+    engine.toggleDoors();
+    expect(engine.getTelemetry().doorsClosing).toBe(true);
+    expect(engine.getTelemetry().doorsClosed).toBe(false);
+    for (let i = 0; i < 60; i++) engine.step(0.05, 0, 0); // 3.0s > default 2.5s
+    expect(engine.getTelemetry().doorsClosed).toBe(true);
+    expect(engine.getTelemetry().doorsClosing).toBe(false);
+
+    // Accelerate to > 30 km/h
+    engine.setPowerNotch(4);
+    for (let i = 0; i < 300; i++) engine.step(0.05, 0, 0);
+    expect(engine.getTelemetry().currentA).toBeGreaterThan(50);
+
+    // Service brake at speed > regenerationLimitKmh produces negative regenerative current
+    engine.setBrakeNotch(5);
+    for (let i = 0; i < 12; i++) engine.step(0.05, 0, 0); // 0.6s > brakeLeverDelay
+    expect(engine.getTelemetry().currentA).toBeLessThan(-30);
+
+    // Once decelerated to stop (below regenerationLimitKmh), regenerative current cuts out to 0
+    for (let i = 0; i < 600; i++) engine.step(0.05, 0, 0);
+    expect(engine.getTelemetry().speedMs).toBe(0);
+    expect(engine.getTelemetry().currentA).toBe(0);
+  });
 });
