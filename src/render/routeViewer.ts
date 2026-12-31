@@ -256,7 +256,9 @@ export class RouteViewer3D {
       this.scene.fog = new THREE.FogExp2(0x9fc2e6, 0.0007);
     }
 
-    this.buildTrackCenterlines();
+    if (map.structures.size === 0) {
+      this.buildTrackCenterlines();
+    }
 
     const firstStop = map.stationStops[0]?.distance;
     const firstPlacement = this.expanded.items[0]?.distance;
@@ -413,7 +415,7 @@ export class RouteViewer3D {
       if (cached === null) continue;
 
       const clone = cached.group.clone(true);
-      const pose = this.alignment.sampleTrackPose(p.trackKey, p.distance);
+      const pose = this.alignment.sampleTrackChordPose(p.trackKey, p.distance, p.span);
       const worldMat = placementToThreeMatrix(pose, p);
       clone.matrixAutoUpdate = false;
       clone.matrix.copy(worldMat);
