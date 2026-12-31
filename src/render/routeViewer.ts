@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { parseDirectXText } from '../parsers/directx/index.ts';
 import type { ParsedRouteMap, StructurePlacement } from '../parsers/map/index.ts';
+import type { LoadedVehicleSpec } from '../parsers/vehicle/index.ts';
 import {
   expandRoutePlacements,
   lowerBoundPlacement,
@@ -8,12 +9,17 @@ import {
   type ExpandedRoutePlacements,
   type TrackPose,
 } from '../route/index.ts';
+import { TrainPhysicsEngine, type TrainTelemetrySnapshot } from '../sim/index.ts';
 import type { VirtualFileSystem } from '../vfs/index.ts';
+import { CabPanelRenderer } from './cabPanelRenderer.ts';
 import { placementToThreeMatrix, trackPoseToThreeMatrix } from './routeTransform.ts';
 import { VfsTextureLoader } from './textureLoader.ts';
 import { buildThreeGroupFromDirectX, type BuiltXModel } from './xMeshBuilder.ts';
 
+export type RouteControlMode = 'drive' | 'flythrough';
+
 export interface RouteHudState {
+  mode: RouteControlMode;
   distance: number;
   minDistance: number;
   maxDistance: number;
@@ -26,6 +32,9 @@ export interface RouteHudState {
   cachedModels: number;
   failedModels: number;
   totalPlacements: number;
+  telemetry: TrainTelemetrySnapshot;
+  nextStationName: string | null;
+  nextStationDistanceM: number | null;
 }
 
 export interface RouteLoadStats {
@@ -48,8 +57,7 @@ interface ActiveInstance {
 }
 
 /**
- * Interactive Three.js 3D Route Viewer (MS1) with sliding-window streaming,
- * lazy `.x` prototype caching, procedural track centerlines, and cab-view flythrough.
+ * Interactive Three.js 3D Route Viewer (MS1) + Train Driving & 2D Cab Panel Engine (MS2).
  */
 export class RouteViewer3D {
   private readonly container: HTMLElement;
@@ -62,12 +70,17 @@ export class RouteViewer3D {
   private readonly worldGroup = new THREE.Group();
   private readonly trackLinesGroup = new THREE.Group();
   private readonly structuresGroup = new THREE.Group();
+  private readonly cabPanel: CabPanelRenderer | null;
 
   private vfs: VirtualFileSystem | null = null;
   private textureLoader: VfsTextureLoader | null = null;
   private routeMap: ParsedRouteMap | null = null;
   private alignment: RouteAlignment | null = null;
   private expanded: ExpandedRoutePlacements | null = null;
+
+  private physics = new TrainPhysicsEngine();
+  private mode: RouteControlMode = 'drive';
+  private cabViewOffset = { x: 0, y: 2.35, z: 0 };
 
   private readonly modelCache = new Map<string, BuiltXModel | null>();
   private readonly pendingLoads = new Set<string>();
@@ -77,9 +90,9 @@ export class RouteViewer3D {
   private drawDistanceForward = 550;
   private drawDistanceBehind = 120;
   private playing = false;
-  private speedKmh = 60;
+  private flythroughSpeedKmh = 60;
   private lookYawOffset = 0;
-  private lookPitchOffset = -0.03;
+  private lookPitchOffset = -0.02;
   private dragging = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -90,9 +103,14 @@ export class RouteViewer3D {
   private rafId = 0;
   private disposed = false;
 
-  constructor(container: HTMLElement, onHudUpdate?: (hud: RouteHudState) => void) {
+  constructor(
+    container: HTMLElement,
+    cabCanvas: HTMLCanvasElement | null,
+    onHudUpdate?: (hud: RouteHudState) => void,
+  ) {
     this.container = container;
     this.onHudUpdate = onHudUpdate ?? null;
+    this.cabPanel = cabCanvas ? new CabPanelRenderer(cabCanvas) : null;
 
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 440);
@@ -109,7 +127,7 @@ export class RouteViewer3D {
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0x9fc2e6, 0.0008);
 
-    this.camera = new THREE.PerspectiveCamera(52, width / height, 0.2, 1600);
+    this.camera = new THREE.PerspectiveCamera(50, width / height, 0.2, 1600);
 
     this.ambientLight = new THREE.AmbientLight(0xd8e2f0, 0.9);
     this.scene.add(this.ambientLight);
@@ -130,6 +148,10 @@ export class RouteViewer3D {
     this.resizeObserver.observe(container);
 
     this.animate();
+  }
+
+  get trainPhysics(): TrainPhysicsEngine {
+    return this.physics;
   }
 
   private bindPointerLook(): void {
@@ -162,7 +184,7 @@ export class RouteViewer3D {
 
   resetViewOffset(): void {
     this.lookYawOffset = 0;
-    this.lookPitchOffset = -0.03;
+    this.lookPitchOffset = -0.02;
   }
 
   private handleResize(): void {
@@ -175,6 +197,41 @@ export class RouteViewer3D {
     this.renderer.setSize(w, h);
   }
 
+  async loadVehicle(vfs: VirtualFileSystem, spec: LoadedVehicleSpec | null): Promise<void> {
+    this.physics = new TrainPhysicsEngine(spec ?? undefined);
+    this.physics.reset(this.currentDistance, true);
+
+    if (spec) {
+      this.cabViewOffset = {
+        x: spec.parameters.viewPoint.x,
+        y: spec.parameters.viewPoint.y,
+        z: 0,
+      };
+      await this.cabPanel?.loadPanel(vfs, spec.panel);
+    } else {
+      this.cabViewOffset = { x: 0, y: 2.35, z: 0 };
+      await this.cabPanel?.loadPanel(vfs, null);
+    }
+
+    if (this.alignment) {
+      this.updateCameraFromPose(this.alignment.sampleOwnPose(this.currentDistance));
+    }
+    this.emitHud(true);
+  }
+
+  setCabPanelVisible(visible: boolean): void {
+    this.cabPanel?.setVisible(visible);
+  }
+
+  setControlMode(mode: RouteControlMode): void {
+    this.mode = mode;
+    if (mode === 'drive') {
+      this.playing = false;
+      this.physics.reset(this.currentDistance, true);
+    }
+    this.emitHud(true);
+  }
+
   loadRoute(vfs: VirtualFileSystem, map: ParsedRouteMap): RouteLoadStats {
     this.clearRoute();
 
@@ -184,7 +241,6 @@ export class RouteViewer3D {
     this.alignment = new RouteAlignment(map, 2.0);
     this.expanded = expandRoutePlacements(map);
 
-    // Apply initial lighting & fog from map
     const [ar, ag, ab] = map.light.ambient;
     const [dr, dg, db] = map.light.diffuse;
     this.ambientLight.color.setRGB(ar, ag, ab);
@@ -205,6 +261,7 @@ export class RouteViewer3D {
     const firstStop = map.stationStops[0]?.distance;
     const firstPlacement = this.expanded.items[0]?.distance;
     this.currentDistance = firstStop ?? firstPlacement ?? Math.max(this.alignment.minDistance, 0);
+    this.physics.reset(this.currentDistance, true);
     this.playing = false;
     this.resetViewOffset();
     this.updateStreamingWindow();
@@ -245,8 +302,6 @@ export class RouteViewer3D {
     const railMat = new THREE.LineBasicMaterial({ color: 0xcbd5e1 });
     this.trackLinesGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(leftPts), railMat));
     this.trackLinesGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(rightPts), railMat));
-
-    // Secondary tracks (including pseudo-tracks like Track[Height]) are represented by their placed structures
   }
 
   setDistance(distance: number): void {
@@ -255,6 +310,7 @@ export class RouteViewer3D {
       this.alignment.minDistance,
       Math.min(this.alignment.maxDistance, distance),
     );
+    this.physics.reset(this.currentDistance, this.mode === 'drive');
     this.updateStreamingWindow();
     this.updateCameraFromPose(this.alignment.sampleOwnPose(this.currentDistance));
     this.emitHud(true);
@@ -267,7 +323,7 @@ export class RouteViewer3D {
   }
 
   setSpeedKmh(speedKmh: number): void {
-    this.speedKmh = Math.max(5, Math.min(200, speedKmh));
+    this.flythroughSpeedKmh = Math.max(5, Math.min(200, speedKmh));
     this.emitHud(true);
   }
 
@@ -276,6 +332,10 @@ export class RouteViewer3D {
     this.camera.far = Math.max(1200, this.drawDistanceForward * 2.4);
     this.camera.updateProjectionMatrix();
     this.updateStreamingWindow();
+    this.emitHud(true);
+  }
+
+  notifyPhysicsChanged(): void {
     this.emitHud(true);
   }
 
@@ -309,7 +369,6 @@ export class RouteViewer3D {
       this.modelCache.set(structureKey, built);
       this.updateStreamingWindow();
     } catch {
-      // Binary .x or malformed file — mark as null so we don't retry every frame
       if (this.vfs === activeVfs) {
         this.modelCache.set(structureKey, null);
       }
@@ -328,7 +387,6 @@ export class RouteViewer3D {
     const startIdx = lowerBoundPlacement(items, minD);
     const endIdx = lowerBoundPlacement(items, maxD);
 
-    // 1. Remove instances outside [startIdx, endIdx)
     for (const [idx, inst] of this.activeInstances) {
       if (idx < startIdx || idx >= endIdx) {
         this.structuresGroup.remove(inst.object);
@@ -336,7 +394,6 @@ export class RouteViewer3D {
       }
     }
 
-    // 2. Mount instances inside [startIdx, endIdx)
     let triggeredLoads = 0;
     const MAX_CONCURRENT_NEW_LOADS = 12;
 
@@ -368,9 +425,12 @@ export class RouteViewer3D {
   }
 
   private updateCameraFromPose(pose: TrackPose): void {
-    // Cab eye height: 2.2m above railhead
     const baseMat = trackPoseToThreeMatrix(pose, 3);
-    const eyeLocal = new THREE.Vector3(0, 2.2, 0).applyMatrix4(baseMat);
+    const eyeLocal = new THREE.Vector3(
+      this.cabViewOffset.x,
+      this.cabViewOffset.y,
+      this.cabViewOffset.z,
+    ).applyMatrix4(baseMat);
     this.camera.position.copy(eyeLocal);
 
     const lookQuat = new THREE.Quaternion().setFromRotationMatrix(baseMat);
@@ -381,13 +441,26 @@ export class RouteViewer3D {
     this.camera.quaternion.copy(lookQuat);
   }
 
+  private findNextStation(): { name: string; dist: number } | null {
+    if (!this.routeMap) return null;
+    for (const st of this.routeMap.stationStops) {
+      if (st.distance >= this.currentDistance - 15) {
+        return { name: st.name, dist: st.distance - this.currentDistance };
+      }
+    }
+    return null;
+  }
+
   private emitHud(force = false): void {
     if (!this.onHudUpdate || !this.alignment || !this.expanded) return;
     const now = performance.now();
-    if (!force && now - this.lastHudEmit < 120) return;
+    if (!force && now - this.lastHudEmit < 100) return;
     this.lastHudEmit = now;
 
     const pose = this.alignment.sampleOwnPose(this.currentDistance);
+    const telemetry = this.physics.getTelemetry();
+    const nextSt = this.findNextStation();
+
     let cachedModels = 0;
     let failedModels = 0;
     for (const val of this.modelCache.values()) {
@@ -396,10 +469,11 @@ export class RouteViewer3D {
     }
 
     this.onHudUpdate({
+      mode: this.mode,
       distance: this.currentDistance,
       minDistance: this.alignment.minDistance,
       maxDistance: this.alignment.maxDistance,
-      speedKmh: this.speedKmh,
+      speedKmh: this.mode === 'drive' ? telemetry.speedKmh : this.flythroughSpeedKmh,
       playing: this.playing,
       curveRadius: Math.abs(pose.curvature) > 1e-6 ? Math.round(1 / pose.curvature) : 0,
       gradientPermille: pose.gradientPermille,
@@ -408,6 +482,9 @@ export class RouteViewer3D {
       cachedModels,
       failedModels,
       totalPlacements: this.expanded.items.length,
+      telemetry,
+      nextStationName: nextSt?.name ?? null,
+      nextStationDistanceM: nextSt?.dist ?? null,
     });
   }
 
@@ -416,12 +493,24 @@ export class RouteViewer3D {
     this.rafId = requestAnimationFrame(this.animate);
 
     const now = performance.now();
-    const dt = Math.min(0.1, Math.max(0, (now - this.lastFrameTime) / 1000));
+    const dt = Math.min(0.05, Math.max(0, (now - this.lastFrameTime) / 1000));
     this.lastFrameTime = now;
 
     if (this.alignment) {
-      if (this.playing) {
-        const speedMs = this.speedKmh / 3.6;
+      let telemetry = this.physics.getTelemetry();
+      if (this.mode === 'drive') {
+        const pose = this.alignment.sampleOwnPose(this.currentDistance);
+        telemetry = this.physics.step(dt, pose.gradientPermille, pose.curvature);
+        const clampedDist = Math.max(
+          this.alignment.minDistance,
+          Math.min(this.alignment.maxDistance, telemetry.distanceM),
+        );
+        if (Math.abs(clampedDist - this.currentDistance) > 1e-4) {
+          this.currentDistance = clampedDist;
+          this.updateStreamingWindow();
+        }
+      } else if (this.playing) {
+        const speedMs = this.flythroughSpeedKmh / 3.6;
         this.currentDistance += speedMs * dt;
         if (this.currentDistance >= this.alignment.maxDistance) {
           this.currentDistance = this.alignment.maxDistance;
@@ -429,7 +518,9 @@ export class RouteViewer3D {
         }
         this.updateStreamingWindow();
       }
+
       this.updateCameraFromPose(this.alignment.sampleOwnPose(this.currentDistance));
+      this.cabPanel?.render(telemetry, dt);
       this.emitHud(false);
     }
 
