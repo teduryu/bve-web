@@ -9,7 +9,7 @@ import {
   type TrackPose,
 } from '../route/index.ts';
 import type { VirtualFileSystem } from '../vfs/index.ts';
-import { bvePositionToThree, placementToThreeMatrix, trackPoseToThreeMatrix } from './routeTransform.ts';
+import { placementToThreeMatrix, trackPoseToThreeMatrix } from './routeTransform.ts';
 import { VfsTextureLoader } from './textureLoader.ts';
 import { buildThreeGroupFromDirectX, type BuiltXModel } from './xMeshBuilder.ts';
 
@@ -29,6 +29,7 @@ export interface RouteHudState {
 }
 
 export interface RouteLoadStats {
+  initialDistance: number;
   minDistance: number;
   maxDistance: number;
   structureDefinitions: number;
@@ -201,7 +202,9 @@ export class RouteViewer3D {
 
     this.buildTrackCenterlines();
 
-    this.currentDistance = Math.max(this.alignment.minDistance, 0);
+    const firstStop = map.stationStops[0]?.distance;
+    const firstPlacement = this.expanded.items[0]?.distance;
+    this.currentDistance = firstStop ?? firstPlacement ?? Math.max(this.alignment.minDistance, 0);
     this.playing = false;
     this.resetViewOffset();
     this.updateStreamingWindow();
@@ -209,6 +212,7 @@ export class RouteViewer3D {
     this.emitHud(true);
 
     return {
+      initialDistance: this.currentDistance,
       minDistance: this.alignment.minDistance,
       maxDistance: this.alignment.maxDistance,
       structureDefinitions: map.structures.size,
@@ -242,18 +246,7 @@ export class RouteViewer3D {
     this.trackLinesGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(leftPts), railMat));
     this.trackLinesGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(rightPts), railMat));
 
-    // Draw secondary track centerlines subtly
-    const secMat = new THREE.LineBasicMaterial({ color: 0x64748b });
-    for (const tk of this.alignment.secondaryTrackKeys.slice(0, 16)) {
-      const pts: THREE.Vector3[] = [];
-      for (let i = 0; i < samples.length; i += 2) {
-        const pose = this.alignment.sampleTrackPose(tk, samples[i]!.s);
-        pts.push(bvePositionToThree({ x: pose.x, y: pose.y + 0.03, z: pose.z }));
-      }
-      if (pts.length >= 2) {
-        this.trackLinesGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), secMat));
-      }
-    }
+    // Secondary tracks (including pseudo-tracks like Track[Height]) are represented by their placed structures
   }
 
   setDistance(distance: number): void {

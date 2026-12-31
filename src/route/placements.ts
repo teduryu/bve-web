@@ -38,7 +38,7 @@ export function expandRoutePlacements(map: ParsedRouteMap): ExpandedRoutePlaceme
     let stepIdx = 0;
     for (
       let d = rep.startDistance;
-      d <= endD + 1e-6 && stepIdx < MAX_INSTANCES_PER_REPEATER;
+      (endD > rep.startDistance ? d < endD - 1e-6 : d <= endD + 1e-6) && stepIdx < MAX_INSTANCES_PER_REPEATER;
       d += interval, stepIdx += 1
     ) {
       const structKey = rep.structureKeys[stepIdx % rep.structureKeys.length]!;

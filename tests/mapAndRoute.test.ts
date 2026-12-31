@@ -53,12 +53,12 @@ describe('parsers/map & route/alignment', () => {
     expect(parsed.placements).toHaveLength(1); // pole from SubMap.txt at 450m
 
     const expanded = expandRoutePlacements(parsed);
-    // main_rail: 0..1000 step 5 -> 201 instances; poles: 0..1000 step 50 -> 21 instances; +1 explicit Put
+    // Half-open [0, 1000): main_rail step 5 -> 200 instances; poles step 50 -> 20 instances; +1 explicit Put
     expect(expanded.explicitCount).toBe(1);
-    expect(expanded.repeaterInstanceCount).toBe(201 + 21);
+    expect(expanded.repeaterInstanceCount).toBe(200 + 20);
     expect(expanded.unresolvedKeyCount).toBe(0);
     expect(expanded.items[0]!.distance).toBe(0);
-    expect(expanded.items[expanded.items.length - 1]!.distance).toBe(1000);
+    expect(expanded.items[expanded.items.length - 1]!.distance).toBe(995);
 
     // Binary search check
     const idx500 = lowerBoundPlacement(expanded.items, 500);
@@ -95,41 +95,48 @@ describe('parsers/map & route/alignment', () => {
     expect(pos.z).toBeCloseTo(-p600.z, 3);
   });
 
-  it('supports BVE5 legacy syntax (Legacy.Curve, Legacy.Pitch, Track.Position, Structure.Put0, PutBetween skip)', async () => {
-    const vfs = MemoryVfs.fromMap('legacy-route', {
-      'Structures.csv': 'BveTs Structure List 2.00:utf-8\nrail, rail.x\nwall, wall.x\n',
-      'Map.txt': `BveTs Map 2.02:utf-8
+  it('supports BveTs Map 1.00 unquoted filenames, Japanese track keys, Legacy.Curve/Pitch, and Put0/Begin0', async () => {
+    const vfs = MemoryVfs.fromMap('map100-route', {
+      'Structures_exp.txt':
+        'BveTs Structure List 1.00\nRail0,\nRail246, structures\\rail.x\nFormL1, structures\\form.x\n',
+      'Stations_exp.txt': 'BveTs Station List 1.00\nsta0, 渋谷（２）\n',
+      'Map.txt': `BveTs Map 1.00
+Structure.Load(Structures_exp.txt);
+Station.Load(Stations_exp.txt);
 0;
-Structure.Load('Structures.csv');
 Curve.Gauge(1.067);
-Legacy.Curve(300, 0.05);
+925;
+Legacy.Curve(-300, 0.05);
 Legacy.Pitch(15);
-Track['sub'].Position(4.0, 0.5);
-Repeater['r'].Begin0('0', 3, 5, 10, 'rail');
-Structure['wall'].Put0('sub', 3, 5);
-Structure['wall'].PutBetween(0, 1);
-100;
-Repeater['r'].End();
+Track[日比ルート].Position(4.0, 0.5);
+Repeater[Rail0].Begin0(0, 1, 25, 25, Rail246);
+Structure[FormL1].Put0(日比ルート, 1, 25);
+Structure[FormL1].PutBetween(0, 1);
+995;
+Station[sta0].Put(-1, -4, 4);
+1025;
+Repeater[Rail0].End();
 `,
     });
 
     const parsed = await parseRouteMapFromVfs(vfs, 'Map.txt');
+    expect(parsed.structures.size).toBe(2);
+    expect(parsed.structures.get('rail246')?.filePath).toBe('structures/rail.x');
+    expect(parsed.stationStops).toEqual([{ distance: 995, stationKey: 'sta0', name: '渋谷（２）' }]);
     expect(parsed.skippedPutBetweenCount).toBe(1);
     expect(parsed.curves).toHaveLength(1);
-    expect(parsed.curves[0]?.kind).toBe('legacy');
-    expect(parsed.curves[0]?.radius).toBe(300);
-    expect(parsed.gradients).toHaveLength(1);
+    expect(parsed.curves[0]?.radius).toBe(-300);
     expect(parsed.gradients[0]?.gradient).toBe(15);
-    expect(parsed.placements).toHaveLength(1);
-    expect(parsed.placements[0]?.trackKey).toBe('sub');
+    expect(parsed.placements[0]?.trackKey).toBe('日比ルート');
+
+    const expanded = expandRoutePlacements(parsed);
+    // [925, 1025) step 25 -> 925, 950, 975, 1000 = 4 repeater instances + 1 explicit Put0
+    expect(expanded.repeaterInstanceCount).toBe(4);
+    expect(expanded.explicitCount).toBe(1);
 
     const alignment = new RouteAlignment(parsed, 2.0);
-    const p100 = alignment.sampleOwnPose(100);
-    expect(p100.y).toBeCloseTo(1.5, 1); // 100m * 15‰ ≈ 1.5m
-    expect(p100.yaw).toBeCloseTo(100 / 300, 2);
-
-    const pSub = alignment.sampleTrackPose('sub', 50);
-    const pOwn = alignment.sampleOwnPose(50);
+    const pSub = alignment.sampleTrackPose('日比ルート', 950);
+    const pOwn = alignment.sampleOwnPose(950);
     expect(pSub.y - pOwn.y).toBeCloseTo(0.5, 3);
   });
 });

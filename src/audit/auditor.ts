@@ -367,7 +367,7 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
 
         // Check Load('...') references
         if (sub1?.toLowerCase() === 'load') {
-          const argMatch = /\(\s*['"]([^'"]+)['"]\s*\)/.exec(stmt);
+          const argMatch = /\(\s*['"]?([^'")]+?)['"]?\s*\)/.exec(stmt);
           if (argMatch?.[1]) {
             const listPath = resolveRelativePath(mapPath, argMatch[1]);
             if (!vfs.has(listPath)) {

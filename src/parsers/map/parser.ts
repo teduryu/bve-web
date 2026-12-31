@@ -74,17 +74,35 @@ function splitStatements(body: string): string[] {
   return stmts;
 }
 
-function numArg(args: ExprValue[], index: number, fallback = 0): number {
-  const v = args[index];
-  if (v === undefined || v === '') return fallback;
-  const n = typeof v === 'number' ? v : Number(v);
-  return Number.isFinite(n) ? n : fallback;
+/**
+ * Evaluates a string/key/path argument supporting both BVE Map 2.02 quoted strings / `$vars`
+ * and BVE Map 1.00 unquoted identifiers, filenames (e.g. `Structures_exp.txt`), and Japanese keys.
+ */
+function evalStringOrRaw(raw: string | undefined, env: ExprEnv): string {
+  if (raw === undefined) return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  if (
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+
+  if (trimmed.startsWith('$')) {
+    return String(evaluateMapExpr(trimmed, env)).trim();
+  }
+
+  return trimmed;
 }
 
-function strArg(args: ExprValue[], index: number, fallback = ''): string {
-  const v = args[index];
-  if (v === undefined) return fallback;
-  return String(v).trim();
+function evalNumArg(rawArgs: string[], index: number, env: ExprEnv, fallback = 0): number {
+  const raw = rawArgs[index]?.trim();
+  if (!raw) return fallback;
+  const val = evaluateMapExpr(raw, env);
+  const n = typeof val === 'number' ? val : Number(val);
+  return Number.isFinite(n) ? n : fallback;
 }
 
 function normalizeTrackKey(raw: string): string {
@@ -93,7 +111,7 @@ function normalizeTrackKey(raw: string): string {
 }
 
 /**
- * Pure TypeScript BVE 5 / 6 Map parser (`BveTs Map 2.02` + BVE5 legacy syntax).
+ * Pure TypeScript BVE 5 / 6 Map parser (`BveTs Map 1.00` & `BveTs Map 2.02`).
  * Resolves `include`, `Structure.Load`, `Station.Load`, `$variables`, alignment, tracks,
  * `Structure.Put` / `Put0`, and `Repeater.Begin` / `Begin0` / `End`.
  */
@@ -156,10 +174,10 @@ export async function parseRouteMapFromVfs(
     const statements = splitStatements(body);
 
     for (const stmt of statements) {
-      // 1. include 'path'
-      const incMatch = /^include\s+['"]([^'"]+)['"]$/i.exec(stmt);
+      // 1. include 'path' or include path
+      const incMatch = /^include\s+['"]?([^'"]+?)['"]?$/i.exec(stmt);
       if (incMatch?.[1]) {
-        const target = incMatch[1];
+        const target = incMatch[1].trim();
         if (target.includes('[[BveEx::NOMPI]]') || target.includes('[[AtsEx::NOMPI]]')) {
           continue;
         }
@@ -182,12 +200,11 @@ export async function parseRouteMapFromVfs(
         );
       if (callMatch?.[1]) {
         const root = callMatch[1].toLowerCase();
-        const rawKey = callMatch[2] !== undefined ? String(evaluateMapExpr(callMatch[2], env)) : '';
+        const rawKey = callMatch[2] !== undefined ? evalStringOrRaw(callMatch[2], env) : '';
         const sub1 = callMatch[3]?.toLowerCase() ?? '';
         const sub2 = callMatch[4]?.toLowerCase() ?? '';
-        const rawArgs = callMatch[5] ?? '';
-        const argParts = rawArgs.trim() ? splitMapArgs(rawArgs) : [];
-        const args = argParts.map((a) => (a === '' ? '' : evaluateMapExpr(a, env)));
+        const rawArgsStr = callMatch[5] ?? '';
+        const rawArgs = rawArgsStr.trim() ? splitMapArgs(rawArgsStr) : [];
 
         const d = env.distance;
         recordDistance(d);
@@ -195,7 +212,7 @@ export async function parseRouteMapFromVfs(
         // Structure.*
         if (root === 'structure') {
           if (sub1 === 'load') {
-            const rel = strArg(args, 0);
+            const rel = evalStringOrRaw(rawArgs[0], env);
             if (rel) {
               const listPath = resolveRelativePath(mapPath, rel);
               if (vfs.has(listPath)) {
@@ -210,29 +227,29 @@ export async function parseRouteMapFromVfs(
             placements.push({
               distance: d,
               structureKey: rawKey.toLowerCase(),
-              trackKey: normalizeTrackKey(strArg(args, 0, '0')),
-              x: numArg(args, 1, 0),
-              y: numArg(args, 2, 0),
-              z: numArg(args, 3, 0),
-              rx: numArg(args, 4, 0),
-              ry: numArg(args, 5, 0),
-              rz: numArg(args, 6, 0),
-              tilt: numArg(args, 7, 0),
-              span: numArg(args, 8, 0),
+              trackKey: normalizeTrackKey(evalStringOrRaw(rawArgs[0], env) || '0'),
+              x: evalNumArg(rawArgs, 1, env, 0),
+              y: evalNumArg(rawArgs, 2, env, 0),
+              z: evalNumArg(rawArgs, 3, env, 0),
+              rx: evalNumArg(rawArgs, 4, env, 0),
+              ry: evalNumArg(rawArgs, 5, env, 0),
+              rz: evalNumArg(rawArgs, 6, env, 0),
+              tilt: evalNumArg(rawArgs, 7, env, 0),
+              span: evalNumArg(rawArgs, 8, env, 0),
             });
           } else if (sub1 === 'put0') {
             placements.push({
               distance: d,
               structureKey: rawKey.toLowerCase(),
-              trackKey: normalizeTrackKey(strArg(args, 0, '0')),
+              trackKey: normalizeTrackKey(evalStringOrRaw(rawArgs[0], env) || '0'),
               x: 0,
               y: 0,
               z: 0,
               rx: 0,
               ry: 0,
               rz: 0,
-              tilt: numArg(args, 1, 0),
-              span: numArg(args, 2, 0),
+              tilt: evalNumArg(rawArgs, 1, env, 0),
+              span: evalNumArg(rawArgs, 2, env, 0),
             });
           } else if (sub1 === 'putbetween') {
             skippedPutBetweenCount += 1;
@@ -244,7 +261,6 @@ export async function parseRouteMapFromVfs(
         if (root === 'repeater') {
           const repKey = rawKey.toLowerCase();
           if (sub1 === 'begin' || sub1 === 'begin0') {
-            // Close any previously open repeater with the same key
             const prev = activeRepeaters.get(repKey);
             if (prev && prev.endDistance === null) {
               prev.endDistance = d;
@@ -252,45 +268,45 @@ export async function parseRouteMapFromVfs(
 
             let def: RepeaterDefinition;
             if (sub1 === 'begin0') {
-              const structKeys = args
+              const structKeys = rawArgs
                 .slice(4)
-                .map((v) => String(v).trim().toLowerCase())
+                .map((r) => evalStringOrRaw(r, env).toLowerCase())
                 .filter(Boolean);
               def = {
                 key: repKey,
                 startDistance: d,
                 endDistance: null,
-                trackKey: normalizeTrackKey(strArg(args, 0, '0')),
+                trackKey: normalizeTrackKey(evalStringOrRaw(rawArgs[0], env) || '0'),
                 x: 0,
                 y: 0,
                 z: 0,
                 rx: 0,
                 ry: 0,
                 rz: 0,
-                tilt: numArg(args, 1, 0),
-                span: numArg(args, 2, 5),
-                interval: Math.max(0.5, numArg(args, 3, 5)),
+                tilt: evalNumArg(rawArgs, 1, env, 0),
+                span: evalNumArg(rawArgs, 2, env, 5),
+                interval: Math.max(0.5, evalNumArg(rawArgs, 3, env, 5)),
                 structureKeys: structKeys,
               };
             } else {
-              const structKeys = args
+              const structKeys = rawArgs
                 .slice(10)
-                .map((v) => String(v).trim().toLowerCase())
+                .map((r) => evalStringOrRaw(r, env).toLowerCase())
                 .filter(Boolean);
               def = {
                 key: repKey,
                 startDistance: d,
                 endDistance: null,
-                trackKey: normalizeTrackKey(strArg(args, 0, '0')),
-                x: numArg(args, 1, 0),
-                y: numArg(args, 2, 0),
-                z: numArg(args, 3, 0),
-                rx: numArg(args, 4, 0),
-                ry: numArg(args, 5, 0),
-                rz: numArg(args, 6, 0),
-                tilt: numArg(args, 7, 0),
-                span: numArg(args, 8, 5),
-                interval: Math.max(0.5, numArg(args, 9, 5)),
+                trackKey: normalizeTrackKey(evalStringOrRaw(rawArgs[0], env) || '0'),
+                x: evalNumArg(rawArgs, 1, env, 0),
+                y: evalNumArg(rawArgs, 2, env, 0),
+                z: evalNumArg(rawArgs, 3, env, 0),
+                rx: evalNumArg(rawArgs, 4, env, 0),
+                ry: evalNumArg(rawArgs, 5, env, 0),
+                rz: evalNumArg(rawArgs, 6, env, 0),
+                tilt: evalNumArg(rawArgs, 7, env, 0),
+                span: evalNumArg(rawArgs, 8, env, 5),
+                interval: Math.max(0.5, evalNumArg(rawArgs, 9, env, 5)),
                 structureKeys: structKeys,
               };
             }
@@ -309,7 +325,7 @@ export async function parseRouteMapFromVfs(
         // Curve.*
         if (root === 'curve') {
           if (sub1 === 'setgauge' || sub1 === 'gauge') {
-            const g = numArg(args, 0, 1.067);
+            const g = evalNumArg(rawArgs, 0, env, 1.067);
             if (g > 0.2) gauge = g;
           } else if (sub1 === 'begintransition') {
             curves.push({ distance: d, kind: 'begin_transition', radius: 0, cant: 0 });
@@ -317,8 +333,8 @@ export async function parseRouteMapFromVfs(
             curves.push({
               distance: d,
               kind: 'begin',
-              radius: numArg(args, 0, 0),
-              cant: numArg(args, 1, 0),
+              radius: evalNumArg(rawArgs, 0, env, 0),
+              cant: evalNumArg(rawArgs, 1, env, 0),
             });
           } else if (sub1 === 'end') {
             curves.push({ distance: d, kind: 'end', radius: 0, cant: 0 });
@@ -326,15 +342,15 @@ export async function parseRouteMapFromVfs(
             curves.push({
               distance: d,
               kind: 'interpolate',
-              radius: numArg(args, 0, 0),
-              cant: numArg(args, 1, 0),
+              radius: evalNumArg(rawArgs, 0, env, 0),
+              cant: evalNumArg(rawArgs, 1, env, 0),
             });
           } else if (sub1 === 'change') {
             curves.push({
               distance: d,
               kind: 'change',
-              radius: numArg(args, 0, 0),
-              cant: numArg(args, 1, 0),
+              radius: evalNumArg(rawArgs, 0, env, 0),
+              cant: evalNumArg(rawArgs, 1, env, 0),
             });
           }
           continue;
@@ -345,11 +361,15 @@ export async function parseRouteMapFromVfs(
           if (sub1 === 'begintransition') {
             gradients.push({ distance: d, kind: 'begin_transition', gradient: 0 });
           } else if (sub1 === 'begin') {
-            gradients.push({ distance: d, kind: 'begin', gradient: numArg(args, 0, 0) });
+            gradients.push({ distance: d, kind: 'begin', gradient: evalNumArg(rawArgs, 0, env, 0) });
           } else if (sub1 === 'end') {
             gradients.push({ distance: d, kind: 'end', gradient: 0 });
           } else if (sub1 === 'interpolate') {
-            gradients.push({ distance: d, kind: 'interpolate', gradient: numArg(args, 0, 0) });
+            gradients.push({
+              distance: d,
+              kind: 'interpolate',
+              gradient: evalNumArg(rawArgs, 0, env, 0),
+            });
           }
           continue;
         }
@@ -360,25 +380,25 @@ export async function parseRouteMapFromVfs(
             curves.push({
               distance: d,
               kind: 'legacy',
-              radius: numArg(args, 0, 0),
-              cant: numArg(args, 1, 0),
+              radius: evalNumArg(rawArgs, 0, env, 0),
+              cant: evalNumArg(rawArgs, 1, env, 0),
             });
           } else if (sub1 === 'pitch') {
             gradients.push({
               distance: d,
               kind: 'legacy',
-              gradient: numArg(args, 0, 0),
+              gradient: evalNumArg(rawArgs, 0, env, 0),
             });
           } else if (sub1 === 'fog') {
-            const start = numArg(args, 0, 0);
-            const end = numArg(args, 1, 600);
+            const start = evalNumArg(rawArgs, 0, env, 0);
+            const end = evalNumArg(rawArgs, 1, env, 600);
             const density = end > start ? Math.min(0.02, 2.0 / (end - start)) : 0;
             fogs.push({
               distance: d,
               density,
-              r: numArg(args, 2, 200) / 255,
-              g: numArg(args, 3, 215) / 255,
-              b: numArg(args, 4, 235) / 255,
+              r: evalNumArg(rawArgs, 2, env, 200) / 255,
+              g: evalNumArg(rawArgs, 3, env, 215) / 255,
+              b: evalNumArg(rawArgs, 4, env, 235) / 255,
             });
           }
           continue;
@@ -392,15 +412,20 @@ export async function parseRouteMapFromVfs(
               distance: d,
               trackKey,
               axis: 'position',
-              x: numArg(args, 0, 0),
-              y: numArg(args, 1, 0),
+              x: evalNumArg(rawArgs, 0, env, 0),
+              y: evalNumArg(rawArgs, 1, env, 0),
             });
           } else if (sub1 === 'x' && sub2 === 'interpolate') {
-            trackOffsets.push({ distance: d, trackKey, axis: 'x', x: numArg(args, 0, 0) });
+            trackOffsets.push({ distance: d, trackKey, axis: 'x', x: evalNumArg(rawArgs, 0, env, 0) });
           } else if (sub1 === 'y' && sub2 === 'interpolate') {
-            trackOffsets.push({ distance: d, trackKey, axis: 'y', y: numArg(args, 0, 0) });
+            trackOffsets.push({ distance: d, trackKey, axis: 'y', y: evalNumArg(rawArgs, 0, env, 0) });
           } else if (sub1 === 'cant' && sub2 === 'interpolate') {
-            trackOffsets.push({ distance: d, trackKey, axis: 'cant', cant: numArg(args, 0, 0) });
+            trackOffsets.push({
+              distance: d,
+              trackKey,
+              axis: 'cant',
+              cant: evalNumArg(rawArgs, 0, env, 0),
+            });
           }
           continue;
         }
@@ -408,13 +433,15 @@ export async function parseRouteMapFromVfs(
         // Station.*
         if (root === 'station') {
           if (sub1 === 'load') {
-            const rel = strArg(args, 0);
+            const rel = evalStringOrRaw(rawArgs[0], env);
             if (rel) {
               const listPath = resolveRelativePath(mapPath, rel);
               if (vfs.has(listPath)) {
                 const listText = await vfs.readText(listPath);
                 const parsed = parseStationListText(listText.text);
                 for (const [k, v] of parsed) stationsByKey.set(k, v);
+              } else {
+                warnings.push(`Station list not found: ${listPath}`);
               }
             }
           } else if (sub1 === 'put') {
@@ -432,11 +459,19 @@ export async function parseRouteMapFromVfs(
         // Light / Fog / Background
         if (root === 'light') {
           if (sub1 === 'ambient') {
-            light.ambient = [numArg(args, 0, 0.55), numArg(args, 1, 0.55), numArg(args, 2, 0.6)];
+            light.ambient = [
+              evalNumArg(rawArgs, 0, env, 0.55),
+              evalNumArg(rawArgs, 1, env, 0.55),
+              evalNumArg(rawArgs, 2, env, 0.6),
+            ];
           } else if (sub1 === 'diffuse') {
-            light.diffuse = [numArg(args, 0, 0.95), numArg(args, 1, 0.95), numArg(args, 2, 0.9)];
+            light.diffuse = [
+              evalNumArg(rawArgs, 0, env, 0.95),
+              evalNumArg(rawArgs, 1, env, 0.95),
+              evalNumArg(rawArgs, 2, env, 0.9),
+            ];
           } else if (sub1 === 'direction') {
-            light.direction = [numArg(args, 0, 0.6), numArg(args, 1, 0.4)];
+            light.direction = [evalNumArg(rawArgs, 0, env, 0.6), evalNumArg(rawArgs, 1, env, 0.4)];
           }
           continue;
         }
@@ -444,16 +479,16 @@ export async function parseRouteMapFromVfs(
         if (root === 'fog' && sub1 === 'interpolate') {
           fogs.push({
             distance: d,
-            density: numArg(args, 0, 0.0005),
-            r: numArg(args, 1, 0.78),
-            g: numArg(args, 2, 0.85),
-            b: numArg(args, 3, 0.92),
+            density: evalNumArg(rawArgs, 0, env, 0.0005),
+            r: evalNumArg(rawArgs, 1, env, 0.78),
+            g: evalNumArg(rawArgs, 2, env, 0.85),
+            b: evalNumArg(rawArgs, 3, env, 0.92),
           });
           continue;
         }
 
         if (root === 'background' && sub1 === 'change') {
-          const bgKey = strArg(args, 0).toLowerCase();
+          const bgKey = evalStringOrRaw(rawArgs[0], env).toLowerCase();
           if (bgKey) backgrounds.push({ distance: d, structureKey: bgKey });
           continue;
         }
@@ -475,7 +510,6 @@ export async function parseRouteMapFromVfs(
   if (!Number.isFinite(minDistance)) minDistance = 0;
   if (!Number.isFinite(maxDistance)) maxDistance = 0;
 
-  // Close any open repeaters at maxDistance
   for (const rep of repeaters) {
     if (rep.endDistance === null) {
       rep.endDistance = maxDistance;
