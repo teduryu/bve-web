@@ -1,0 +1,10 @@
+BveTs Scenario 2.00:utf-8
+# Synthetic CC0 test scenario for bve-web CI and browser demo
+
+Title = Minimal Test Line (1km)
+RouteTitle = Synthetic 1km Test Track
+VehicleTitle = Generic Commuter EMU (2-car)
+Author = bve-web contributors
+Comment = Minimal original BVE 5/6 fixture for VFS, parser, and auditor verification.
+Route = Route\Map.txt
+Vehicle = Vehicle\Vehicle.txt

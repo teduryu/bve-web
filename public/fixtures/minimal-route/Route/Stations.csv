@@ -1,0 +1,4 @@
+BveTs Station List 2.00:utf-8
+# StationKey, Name, Arrival, Departure, Stoppage, Default, SignalFlag, Alighting, Passengers, ArrSound, DepSound, Reopen, Stuck
+st0, Start Station, 09:00:00, 09:00:30, 15, 0, 1, 5, 40, , , 0, 0
+st1, Terminal Station, 09:02:00, t, 30, 0, 0, 10, 60, , , 0, 0

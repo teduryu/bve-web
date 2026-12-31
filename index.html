@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>bve-web — MS0 シナリオ診断ツール</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div>
+          <h1>bve-web <span class="badge">MS0 Auditor</span></h1>
+          <p class="subtitle">
+            BVE Trainsim 5 / 6 シナリオをローカルのまま解析し、Map 構文・DirectX .x 形式・音声/画像容量・ATS DLL / BveEX 依存を診断します。
+          </p>
+        </div>
+        <div class="privacy-note">完全クライアント実行（データ送信なし）</div>
+      </header>
+
+      <section class="loader-panel">
+        <div class="button-row">
+          <button id="btn-dir-picker" class="btn primary" type="button">フォルダを選択 (FS API)</button>
+          <label class="btn" for="input-webkitdir">
+            フォルダ選択 (互換)
+            <input id="input-webkitdir" type="file" webkitdirectory directory multiple hidden />
+          </label>
+          <label class="btn" for="input-zip">
+            ZIP を読み込む
+            <input id="input-zip" type="file" accept=".zip,application/zip" hidden />
+          </label>
+          <button id="btn-demo" class="btn accent" type="button">内蔵デモ路線 (fixtures) で試す</button>
+        </div>
+        <p id="status-line" class="status-line">
+          Scenarios フォルダまたはシナリオ一式の ZIP を読み込んでください。
+        </p>
+      </section>
+
+      <section id="scenario-bar" class="scenario-bar hidden">
+        <label for="scenario-select">検出されたシナリオ:</label>
+        <select id="scenario-select"></select>
+        <button id="btn-export-json" class="btn" type="button">診断レポート JSON を保存</button>
+      </section>
+
+      <main id="report-root" class="report-root hidden"></main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,10 @@
+BveTs Map 2.02:utf-8
+# Included submap to test recursive include resolution
+
+450;
+Structure['pole'].Put(0, 2.4, 0, 0, 0, 180, 0, 1, 5);
+Sound3D['crossing'].Put(4.5, 1.5);
+SpeedLimit.Begin(65);
+
+600;
+SpeedLimit.End();
