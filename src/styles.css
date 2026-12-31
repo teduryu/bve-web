@@ -143,6 +143,16 @@ body {
   color: var(--accent);
 }
 
+.btn-danger {
+  border-color: color-mix(in srgb, var(--err) 65%, transparent);
+  color: var(--err);
+}
+
+.btn-danger.active-eb {
+  background: var(--err);
+  color: #fff;
+}
+
 .status-line {
   margin: 12px 0 0;
   font-size: 0.88rem;
@@ -204,6 +214,11 @@ body {
   color: var(--accent);
 }
 
+.mode-switch-group {
+  display: flex;
+  gap: 6px;
+}
+
 .route-panel,
 .viewer-panel {
   margin-bottom: 16px;
@@ -258,8 +273,16 @@ body {
 
 .route-viewport {
   width: 100%;
-  height: 480px;
+  height: 540px;
   background: #111622;
+}
+
+.cab-panel-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 
 .route-hud {
@@ -275,6 +298,59 @@ body {
   line-height: 1.45;
   pointer-events: none;
   backdrop-filter: blur(4px);
+}
+
+.cab-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 55%, var(--card));
+}
+
+.ctrl-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ctrl-label {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.ctrl-btn-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.notch-readout {
+  text-align: right;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.notch-speed {
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.notch-speed span {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.notch-state {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 2px;
 }
 
 .viewer-controls {

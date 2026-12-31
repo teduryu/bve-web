@@ -1,3 +1,4 @@
+export { CabPanelRenderer, evaluatePanelSubject } from './cabPanelRenderer.ts';
 export { VfsTextureLoader, type TextureLoadResult } from './textureLoader.ts';
 export {
   buildThreeGroupFromDirectX,
@@ -10,4 +11,9 @@ export {
   placementToThreeMatrix,
   trackPoseToThreeMatrix,
 } from './routeTransform.ts';
-export { RouteViewer3D, type RouteHudState, type RouteLoadStats } from './routeViewer.ts';
+export {
+  RouteViewer3D,
+  type RouteControlMode,
+  type RouteHudState,
+  type RouteLoadStats,
+} from './routeViewer.ts';

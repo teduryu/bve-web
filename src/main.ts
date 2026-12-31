@@ -6,7 +6,13 @@ import {
   type ReadinessTier,
 } from './audit/index.ts';
 import { parseRouteMapFromVfs } from './parsers/map/index.ts';
-import { RouteViewer3D, XPreviewViewport, type RouteHudState } from './render/index.ts';
+import { loadVehicleFromVfs } from './parsers/vehicle/index.ts';
+import {
+  RouteViewer3D,
+  XPreviewViewport,
+  type RouteControlMode,
+  type RouteHudState,
+} from './render/index.ts';
 import { loadBuiltInDemoVfs } from './ui/demoLoader.ts';
 import { MemoryVfs, resolveRelativePath, type VirtualFileSystem } from './vfs/index.ts';
 
@@ -25,6 +31,12 @@ const tabAudit = document.getElementById('tab-audit') as HTMLButtonElement;
 const routePanel = document.getElementById('route-panel') as HTMLElement;
 const auditTabPane = document.getElementById('audit-tab-pane') as HTMLElement;
 
+const btnModeDrive = document.getElementById('btn-mode-drive') as HTMLButtonElement;
+const btnModeFly = document.getElementById('btn-mode-fly') as HTMLButtonElement;
+const chkCabPanel = document.getElementById('chk-cab-panel') as HTMLInputElement;
+const flythroughControls = document.getElementById('flythrough-controls') as HTMLElement;
+const cabControlsBar = document.getElementById('cab-controls-bar') as HTMLElement;
+
 const btnRoutePlay = document.getElementById('btn-route-play') as HTMLButtonElement;
 const routeSpeedSlider = document.getElementById('route-speed-slider') as HTMLInputElement;
 const routeSpeedLabel = document.getElementById('route-speed-label') as HTMLElement;
@@ -33,8 +45,19 @@ const btnRouteResetView = document.getElementById('btn-route-reset-view') as HTM
 const routeDistSlider = document.getElementById('route-dist-slider') as HTMLInputElement;
 const routeStationSelect = document.getElementById('route-station-select') as HTMLSelectElement;
 const routeViewportEl = document.getElementById('route-viewport') as HTMLElement;
+const cabPanelCanvas = document.getElementById('cab-panel-canvas') as HTMLCanvasElement;
 const routeHudEl = document.getElementById('route-hud') as HTMLElement;
 const routeSummaryEl = document.getElementById('route-summary') as HTMLElement;
+
+const btnRevBack = document.getElementById('btn-rev-back') as HTMLButtonElement;
+const btnRevOff = document.getElementById('btn-rev-off') as HTMLButtonElement;
+const btnRevFwd = document.getElementById('btn-rev-fwd') as HTMLButtonElement;
+const btnNotchEb = document.getElementById('btn-notch-eb') as HTMLButtonElement;
+const btnNotchDown = document.getElementById('btn-notch-down') as HTMLButtonElement;
+const btnNotchNeutral = document.getElementById('btn-notch-neutral') as HTMLButtonElement;
+const btnNotchUp = document.getElementById('btn-notch-up') as HTMLButtonElement;
+const btnDoors = document.getElementById('btn-doors') as HTMLButtonElement;
+const cabNotchReadout = document.getElementById('cab-notch-readout') as HTMLElement;
 
 const reportRoot = document.getElementById('report-root') as HTMLElement;
 const viewerPanel = document.getElementById('viewer-panel') as HTMLElement;
@@ -54,6 +77,7 @@ let allTextXPaths: string[] = [];
 let previewViewport: XPreviewViewport | null = null;
 let routeViewer: RouteViewer3D | null = null;
 let activeTab: 'route' | 'audit' = 'route';
+let controlMode: RouteControlMode = 'drive';
 let isAuditing = false;
 let isScrubbing = false;
 
@@ -105,25 +129,53 @@ function setActiveTab(tab: 'route' | 'audit'): void {
   }
 }
 
+function setControlModeUI(mode: RouteControlMode): void {
+  controlMode = mode;
+  btnModeDrive.classList.toggle('primary', mode === 'drive');
+  btnModeFly.classList.toggle('primary', mode === 'flythrough');
+  flythroughControls.classList.toggle('hidden', mode !== 'flythrough');
+  cabControlsBar.classList.toggle('hidden', mode !== 'drive');
+  routeViewer?.setControlMode(mode);
+}
+
 function updateRouteHud(hud: RouteHudState): void {
   const curveStr = hud.curveRadius === 0 ? '直線' : `R=${hud.curveRadius > 0 ? '+' : ''}${hud.curveRadius}m`;
   const gradStr = `${hud.gradientPermille >= 0 ? '+' : ''}${hud.gradientPermille.toFixed(1)}‰`;
+  const nextStStr =
+    hud.nextStationName && hud.nextStationDistanceM !== null
+      ? ` | 次駅: ${escapeHtml(hud.nextStationName)} (${hud.nextStationDistanceM.toFixed(0)}m)`
+      : '';
+
   routeHudEl.innerHTML =
-    `距離程: <strong>${hud.distance.toFixed(1)} m</strong> / ${hud.maxDistance.toFixed(0)} m<br>` +
+    `距離程: <strong>${hud.distance.toFixed(1)} m</strong> / ${hud.maxDistance.toFixed(0)} m${nextStStr}<br>` +
     `線形: ${curveStr} | 勾配: ${gradStr} | カント: ${hud.cantMm} mm<br>` +
-    `表示中ストラクチャ: ${hud.visibleInstances.toLocaleString()} (読込済モデル: ${hud.cachedModels}, スキップ: ${hud.failedModels})`;
+    `表示中ストラクチャ: ${hud.visibleInstances.toLocaleString()} (読込済: ${hud.cachedModels}, スキップ: ${hud.failedModels})`;
 
   if (!isScrubbing) {
     routeDistSlider.value = String(Math.round(hud.distance));
   }
   btnRoutePlay.textContent = hud.playing ? '⏸ 一時停止' : '▶ 走行再生';
+
+  // Update MS2 cab readout & button highlight states
+  const t = hud.telemetry;
+  cabNotchReadout.innerHTML =
+    `<div class="notch-speed">${Math.abs(t.speedKmh).toFixed(1)} <span>km/h</span></div>` +
+    `<div class="notch-state">${escapeHtml(t.notchLabel)} / ${escapeHtml(t.reverserLabel)} / BC ${t.bcKpa.toFixed(0)} kPa / MR ${t.mrKpa.toFixed(0)} kPa</div>`;
+
+  btnRevBack.classList.toggle('primary', t.reverser === -1);
+  btnRevOff.classList.toggle('primary', t.reverser === 0);
+  btnRevFwd.classList.toggle('primary', t.reverser === 1);
+  btnNotchEb.classList.toggle('active-eb', t.isEmergencyBrake);
+  btnDoors.textContent = t.doorsClosed ? 'ドア: 閉' : 'ドア: 開';
 }
 
 function ensureRouteViewer(): RouteViewer3D {
   if (!routeViewer) {
-    routeViewer = new RouteViewer3D(routeViewportEl, updateRouteHud);
+    routeViewer = new RouteViewer3D(routeViewportEl, cabPanelCanvas, updateRouteHud);
     routeViewer.setSpeedKmh(Number(routeSpeedSlider.value));
     routeViewer.setDrawDistance(Number(routeDrawDist.value));
+    routeViewer.setCabPanelVisible(chkCabPanel.checked);
+    routeViewer.setControlMode(controlMode);
   }
   return routeViewer;
 }
@@ -146,11 +198,25 @@ async function loadSelectedRouteInto3D(vfs: VirtualFileSystem, report: AuditRepo
   }
 
   const mapPath = resolveRelativePath(scenarioPath, firstRoute);
-  routeHudEl.textContent = `Map を解析中: ${mapPath} ...`;
+  routeHudEl.textContent = `Map & 車両を読み込み中: ${mapPath} ...`;
   try {
     const parsedMap = await parseRouteMapFromVfs(vfs, mapPath);
     const viewer = ensureRouteViewer();
     const stats = viewer.loadRoute(vfs, parsedMap);
+
+    // Load vehicle spec (Parameters, PerformanceCurve, Instrument Panel 2.00/2.01)
+    const firstVehicle = report.scenario?.vehicles[0]?.path;
+    let vehicleNote = '車両: デフォルト物理';
+    if (firstVehicle) {
+      const vehPath = resolveRelativePath(scenarioPath, firstVehicle);
+      const spec = await loadVehicleFromVfs(vfs, vehPath);
+      await viewer.loadVehicle(vfs, spec);
+      const massTons = (viewer.trainPhysics.totalMassKg / 1000).toFixed(1);
+      const panelInfo = spec.panel ? `Panel ${spec.panel.elements.length} 要素` : 'Panel なし';
+      vehicleNote = `車両: ${spec.parameters.motorcarCount}M${spec.parameters.trailerCount}T (${massTons}t / P${spec.parameters.powerNotchCount} B${spec.parameters.brakeNotchCount} / ${panelInfo})`;
+    } else {
+      await viewer.loadVehicle(vfs, null);
+    }
 
     routeDistSlider.min = String(Math.floor(stats.minDistance));
     routeDistSlider.max = String(Math.ceil(stats.maxDistance));
@@ -173,10 +239,10 @@ async function loadSelectedRouteInto3D(vfs: VirtualFileSystem, report: AuditRepo
 
     const skippedNote =
       stats.skippedPutBetweenCount > 0
-        ? ` | PutBetween スキップ: ${stats.skippedPutBetweenCount} 件 (MS4予定)`
+        ? ` | PutBetween スキップ: ${stats.skippedPutBetweenCount} 件`
         : '';
     routeSummaryEl.textContent =
-      `距離程 ${stats.minDistance.toFixed(0)}m〜${stats.maxDistance.toFixed(0)}m | 登録ストラクチャ ${stats.structureDefinitions.toLocaleString()} 種 | 配置総数 ${stats.totalPlacements.toLocaleString()}（Put: ${stats.explicitPlacements.toLocaleString()} / Repeater: ${stats.repeaterInstances.toLocaleString()}）${skippedNote} — ドラッグで視点回転・ダブルクリックで正面`;
+      `${vehicleNote} | 距離程 ${stats.minDistance.toFixed(0)}m〜${stats.maxDistance.toFixed(0)}m | 登録ストラクチャ ${stats.structureDefinitions.toLocaleString()} 種 | 配置 ${stats.totalPlacements.toLocaleString()}${skippedNote}`;
   } catch (err) {
     routeHudEl.textContent = `路線読み込みエラー: ${(err as Error).message}`;
   }
@@ -412,6 +478,13 @@ async function runAudit(vfs: VirtualFileSystem, scenarioPath?: string): Promise<
 tabRoute.addEventListener('click', () => setActiveTab('route'));
 tabAudit.addEventListener('click', () => setActiveTab('audit'));
 
+btnModeDrive.addEventListener('click', () => setControlModeUI('drive'));
+btnModeFly.addEventListener('click', () => setControlModeUI('flythrough'));
+
+chkCabPanel.addEventListener('change', () => {
+  routeViewer?.setCabPanelVisible(chkCabPanel.checked);
+});
+
 btnRoutePlay.addEventListener('click', () => {
   if (!routeViewer) return;
   const isCurrentlyPlaying = btnRoutePlay.textContent?.includes('一時停止');
@@ -446,6 +519,82 @@ routeStationSelect.addEventListener('change', () => {
   if (routeStationSelect.value !== '') {
     routeViewer?.setDistance(Number(routeStationSelect.value));
     routeStationSelect.value = '';
+  }
+});
+
+// MS2 Master Controller button listeners
+btnRevBack.addEventListener('click', () => {
+  routeViewer?.trainPhysics.setReverser(-1);
+  routeViewer?.notifyPhysicsChanged();
+});
+btnRevOff.addEventListener('click', () => {
+  routeViewer?.trainPhysics.setReverser(0);
+  routeViewer?.notifyPhysicsChanged();
+});
+btnRevFwd.addEventListener('click', () => {
+  routeViewer?.trainPhysics.setReverser(1);
+  routeViewer?.notifyPhysicsChanged();
+});
+btnNotchEb.addEventListener('click', () => {
+  routeViewer?.trainPhysics.applyEmergencyBrake();
+  routeViewer?.notifyPhysicsChanged();
+});
+btnNotchDown.addEventListener('click', () => {
+  routeViewer?.trainPhysics.stepMasterController(-1);
+  routeViewer?.notifyPhysicsChanged();
+});
+btnNotchNeutral.addEventListener('click', () => {
+  routeViewer?.trainPhysics.setPowerNotch(0);
+  routeViewer?.trainPhysics.setBrakeNotch(0);
+  routeViewer?.notifyPhysicsChanged();
+});
+btnNotchUp.addEventListener('click', () => {
+  routeViewer?.trainPhysics.stepMasterController(1);
+  routeViewer?.notifyPhysicsChanged();
+});
+btnDoors.addEventListener('click', () => {
+  routeViewer?.trainPhysics.toggleDoors();
+  routeViewer?.notifyPhysicsChanged();
+});
+
+// BVE standard keyboard controls (Z/A/S/Q/Space/Arrows/O)
+window.addEventListener('keydown', (e) => {
+  if (!routeViewer || activeTab !== 'route' || controlMode !== 'drive') return;
+  const tag = (e.target as HTMLElement | null)?.tagName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+  const key = e.key.toLowerCase();
+  if (key === 'z') {
+    e.preventDefault();
+    routeViewer.trainPhysics.stepMasterController(1);
+    routeViewer.notifyPhysicsChanged();
+  } else if (key === 'a') {
+    e.preventDefault();
+    routeViewer.trainPhysics.stepMasterController(-1);
+    routeViewer.notifyPhysicsChanged();
+  } else if (key === 's') {
+    e.preventDefault();
+    routeViewer.trainPhysics.setPowerNotch(0);
+    routeViewer.trainPhysics.setBrakeNotch(0);
+    routeViewer.notifyPhysicsChanged();
+  } else if (key === 'q' || key === '/' || e.code === 'Space') {
+    e.preventDefault();
+    routeViewer.trainPhysics.applyEmergencyBrake();
+    routeViewer.notifyPhysicsChanged();
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    const cur = routeViewer.trainPhysics.getTelemetry().reverser;
+    routeViewer.trainPhysics.setReverser(cur < 1 ? ((cur + 1) as -1 | 0 | 1) : 1);
+    routeViewer.notifyPhysicsChanged();
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    const cur = routeViewer.trainPhysics.getTelemetry().reverser;
+    routeViewer.trainPhysics.setReverser(cur > -1 ? ((cur - 1) as -1 | 0 | 1) : -1);
+    routeViewer.notifyPhysicsChanged();
+  } else if (key === 'o') {
+    e.preventDefault();
+    routeViewer.trainPhysics.toggleDoors();
+    routeViewer.notifyPhysicsChanged();
   }
 });
 

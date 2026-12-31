@@ -3,15 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>bve-web — BVE 5/6 3D 路線ビューア (MS1) &amp; 診断ツール</title>
+    <title>bve-web — BVE 5/6 運転シミュレーター (MS2) &amp; 診断ツール</title>
   </head>
   <body>
     <div id="app">
       <header class="topbar">
         <div>
-          <h1>bve-web <span class="badge">MS1 Route Viewer</span></h1>
+          <h1>bve-web <span class="badge">MS2 Cab &amp; Physics</span></h1>
           <p class="subtitle">
-            BVE Trainsim 5 / 6 シナリオをローカルのまま読み込み、3D 路線ビューア・DirectX .x 単体プレビュー・シナリオ診断を行います。
+            BVE Trainsim 5 / 6 シナリオをローカルのまま読み込み、車両物理・運転台パネル・3D 路線走行・シナリオ診断を行います。
           </p>
         </div>
         <div class="privacy-note">完全クライアント実行（データ送信なし）</div>
@@ -43,24 +43,33 @@
 
       <nav id="mode-tabs" class="mode-tabs hidden" role="tablist">
         <button id="tab-route" class="tab-btn active" type="button" role="tab" aria-selected="true">
-          3D 路線ビューア (MS1)
+          運転ビューア (MS1/MS2)
         </button>
         <button id="tab-audit" class="tab-btn" type="button" role="tab" aria-selected="false">
           シナリオ診断 &amp; .x 単体プレビュー (MS0)
         </button>
       </nav>
 
-      <!-- MS1 3D Route Viewer Tab -->
+      <!-- MS1/MS2 3D Driving & Route Viewer Tab -->
       <section id="route-panel" class="card route-panel hidden">
         <div class="viewer-header">
-          <h2>3D 路線ビューア（運転台視点・ストリーミング描画）</h2>
+          <div class="mode-switch-group">
+            <button id="btn-mode-drive" class="btn primary btn-sm" type="button">運転モード (MS2)</button>
+            <button id="btn-mode-fly" class="btn btn-sm" type="button">自動走行プレビュー</button>
+          </div>
           <div class="viewer-toggles">
-            <button id="btn-route-play" class="btn primary btn-sm" type="button">▶ 走行再生</button>
             <label class="toggle-chip">
-              速度:
-              <input id="route-speed-slider" type="range" min="10" max="130" step="5" value="60" />
-              <span id="route-speed-label">60 km/h</span>
+              <input id="chk-cab-panel" type="checkbox" checked />
+              運転台パネル表示
             </label>
+            <span id="flythrough-controls" class="viewer-toggles hidden">
+              <button id="btn-route-play" class="btn primary btn-sm" type="button">▶ 走行再生</button>
+              <label class="toggle-chip">
+                速度:
+                <input id="route-speed-slider" type="range" min="10" max="130" step="5" value="60" />
+                <span id="route-speed-label">60 km/h</span>
+              </label>
+            </span>
             <label class="toggle-chip">
               描画距離:
               <select id="route-draw-dist" class="select-sm">
@@ -70,7 +79,7 @@
                 <option value="1200">1200 m</option>
               </select>
             </label>
-            <button id="btn-route-reset-view" class="btn btn-sm" type="button">正面視点へ戻す</button>
+            <button id="btn-route-reset-view" class="btn btn-sm" type="button">正面視点</button>
           </div>
         </div>
 
@@ -83,7 +92,40 @@
 
         <div class="route-viewport-wrap">
           <div id="route-viewport" class="route-viewport"></div>
+          <canvas id="cab-panel-canvas" class="cab-panel-canvas"></canvas>
           <div id="route-hud" class="route-hud">路線を読み込んでいます...</div>
+        </div>
+
+        <!-- MS2 Master Controller Bar -->
+        <div id="cab-controls-bar" class="cab-controls-bar">
+          <div class="ctrl-group">
+            <span class="ctrl-label">レバーサ (↑/↓)</span>
+            <div class="ctrl-btn-row">
+              <button id="btn-rev-back" class="btn btn-sm" type="button">後</button>
+              <button id="btn-rev-off" class="btn btn-sm" type="button">切</button>
+              <button id="btn-rev-fwd" class="btn btn-sm primary" type="button">前</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <span class="ctrl-label">マスコン (Z: 力行 / A: ブレーキ / S: 切 / Space: EB)</span>
+            <div class="ctrl-btn-row">
+              <button id="btn-notch-eb" class="btn btn-sm btn-danger" type="button">非常 (EB)</button>
+              <button id="btn-notch-down" class="btn btn-sm" type="button">◀ ブレーキ増 (A)</button>
+              <button id="btn-notch-neutral" class="btn btn-sm" type="button">切 (S)</button>
+              <button id="btn-notch-up" class="btn btn-sm" type="button">力行増 (Z) ▶</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <span class="ctrl-label">戸閉 (O)</span>
+            <button id="btn-doors" class="btn btn-sm" type="button">ドア: 閉</button>
+          </div>
+
+          <div id="cab-notch-readout" class="notch-readout">
+            <div class="notch-speed">0.0 <span>km/h</span></div>
+            <div class="notch-state">B4 / 前 / BC 160 kPa</div>
+          </div>
         </div>
 
         <div id="route-summary" class="viewer-stats">
