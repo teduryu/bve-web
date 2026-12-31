@@ -57,6 +57,9 @@ const btnNotchDown = document.getElementById('btn-notch-down') as HTMLButtonElem
 const btnNotchNeutral = document.getElementById('btn-notch-neutral') as HTMLButtonElement;
 const btnNotchUp = document.getElementById('btn-notch-up') as HTMLButtonElement;
 const btnDoors = document.getElementById('btn-doors') as HTMLButtonElement;
+const btnHorn = document.getElementById('btn-horn') as HTMLButtonElement;
+const btnAudioMute = document.getElementById('btn-audio-mute') as HTMLButtonElement;
+const audioVolSlider = document.getElementById('audio-vol-slider') as HTMLInputElement;
 const cabNotchReadout = document.getElementById('cab-notch-readout') as HTMLElement;
 
 const reportRoot = document.getElementById('report-root') as HTMLElement;
@@ -213,7 +216,8 @@ async function loadSelectedRouteInto3D(vfs: VirtualFileSystem, report: AuditRepo
       await viewer.loadVehicle(vfs, spec);
       const massTons = (viewer.trainPhysics.totalMassKg / 1000).toFixed(1);
       const panelInfo = spec.panel ? `Panel ${spec.panel.elements.length} 要素` : 'Panel なし';
-      vehicleNote = `車両: ${spec.parameters.motorcarCount}M${spec.parameters.trailerCount}T (${massTons}t / P${spec.parameters.powerNotchCount} B${spec.parameters.brakeNotchCount} / ${panelInfo})`;
+      const soundInfo = spec.sound ? ` / Sound M${spec.sound.motor.size} R${spec.sound.run.size}` : '';
+      vehicleNote = `車両: ${spec.parameters.motorcarCount}M${spec.parameters.trailerCount}T (${massTons}t / P${spec.parameters.powerNotchCount} B${spec.parameters.brakeNotchCount} / ${panelInfo}${soundInfo})`;
     } else {
       await viewer.loadVehicle(vfs, null);
     }
@@ -553,9 +557,33 @@ btnNotchUp.addEventListener('click', () => {
   routeViewer?.notifyPhysicsChanged();
 });
 btnDoors.addEventListener('click', () => {
+  routeViewer?.audioEngine.unlock();
   routeViewer?.trainPhysics.toggleDoors();
   routeViewer?.notifyPhysicsChanged();
 });
+
+btnHorn.addEventListener('click', () => {
+  routeViewer?.audioEngine.playHorn('primary');
+});
+
+btnAudioMute.addEventListener('click', () => {
+  if (!routeViewer) return;
+  routeViewer.audioEngine.unlock();
+  const nextMuted = !routeViewer.audioEngine.isMuted;
+  routeViewer.audioEngine.setMuted(nextMuted);
+  btnAudioMute.textContent = nextMuted ? '🔇 OFF' : '🔊 ON';
+  btnAudioMute.classList.toggle('primary', !nextMuted);
+});
+
+audioVolSlider.addEventListener('input', () => {
+  if (!routeViewer) return;
+  routeViewer.audioEngine.unlock();
+  routeViewer.audioEngine.setMasterVolume(Number(audioVolSlider.value) / 100);
+});
+
+window.addEventListener('pointerdown', () => {
+  routeViewer?.audioEngine.unlock();
+}, { passive: true });
 
 // BVE standard keyboard controls (Z/A/S/Q/Space/Arrows/O)
 window.addEventListener('keydown', (e) => {
@@ -566,10 +594,12 @@ window.addEventListener('keydown', (e) => {
   const key = e.key.toLowerCase();
   if (key === 'z') {
     e.preventDefault();
+    routeViewer.audioEngine.unlock();
     routeViewer.trainPhysics.stepMasterController(1);
     routeViewer.notifyPhysicsChanged();
   } else if (key === 'a') {
     e.preventDefault();
+    routeViewer.audioEngine.unlock();
     routeViewer.trainPhysics.stepMasterController(-1);
     routeViewer.notifyPhysicsChanged();
   } else if (key === 's') {
@@ -593,8 +623,12 @@ window.addEventListener('keydown', (e) => {
     routeViewer.notifyPhysicsChanged();
   } else if (key === 'o') {
     e.preventDefault();
+    routeViewer.audioEngine.unlock();
     routeViewer.trainPhysics.toggleDoors();
     routeViewer.notifyPhysicsChanged();
+  } else if (e.key === 'Enter' || key === 'h') {
+    e.preventDefault();
+    routeViewer.audioEngine.playHorn(key === 'h' ? 'secondary' : 'primary');
   }
 });
 

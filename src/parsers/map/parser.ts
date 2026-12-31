@@ -8,6 +8,8 @@ import type {
   LightState,
   ParsedRouteMap,
   RepeaterDefinition,
+  RouteSound3DPlacement,
+  RouteSoundTrigger,
   StationListEntry,
   StationStop,
   StructureListEntry,
@@ -115,6 +117,22 @@ function normalizeTrackKey(raw: string): string {
  * Resolves `include`, `Structure.Load`, `Station.Load`, `$variables`, alignment, tracks,
  * `Structure.Put` / `Put0`, and `Repeater.Begin` / `Begin0` / `End`.
  */
+function parseSoundListText(text: string, listPath: string): Map<string, string> {
+  const result = new Map<string, string>();
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+    const parts = line.split(',');
+    if (parts.length < 2) continue;
+    const key = parts[0]!.trim().toLowerCase();
+    const rel = parts[1]!.trim().replace(/^['"]|['"]$/g, '');
+    if (!key || !rel) continue;
+    result.set(key, resolveRelativePath(listPath, rel));
+  }
+  return result;
+}
+
 export async function parseRouteMapFromVfs(
   vfs: VirtualFileSystem,
   entryMapPath: string,
@@ -134,6 +152,12 @@ export async function parseRouteMapFromVfs(
   const activeRepeaters = new Map<string, RepeaterDefinition>();
   const fogs: FogEvent[] = [];
   const backgrounds: Array<{ distance: number; structureKey: string }> = [];
+  const sounds = new Map<string, string>();
+  const sounds3D = new Map<string, string>();
+  const soundTriggers: RouteSoundTrigger[] = [];
+  const sound3DPlacements: RouteSound3DPlacement[] = [];
+  const rollingNoiseChanges: Array<{ distance: number; index: number }> = [];
+  const flangeNoiseChanges: Array<{ distance: number; index: number }> = [];
 
   const light: LightState = {
     ambient: [0.55, 0.55, 0.6],
@@ -493,6 +517,65 @@ export async function parseRouteMapFromVfs(
           continue;
         }
 
+        if (root === 'sound') {
+          if (sub1 === 'load') {
+            const rel = evalStringOrRaw(rawArgs[0], env);
+            if (rel) {
+              const listPath = resolveRelativePath(mapPath, rel);
+              if (vfs.has(listPath)) {
+                const listText = await vfs.readText(listPath);
+                const parsed = parseSoundListText(listText.text, listPath);
+                for (const [k, v] of parsed) sounds.set(k, v);
+              } else {
+                warnings.push(`Sound list not found: ${listPath}`);
+              }
+            }
+          } else if (sub1 === 'play' && rawKey) {
+            soundTriggers.push({ distance: d, soundKey: rawKey.toLowerCase() });
+          }
+          continue;
+        }
+
+        if (root === 'sound3d') {
+          if (sub1 === 'load') {
+            const rel = evalStringOrRaw(rawArgs[0], env);
+            if (rel) {
+              const listPath = resolveRelativePath(mapPath, rel);
+              if (vfs.has(listPath)) {
+                const listText = await vfs.readText(listPath);
+                const parsed = parseSoundListText(listText.text, listPath);
+                for (const [k, v] of parsed) sounds3D.set(k, v);
+              } else {
+                warnings.push(`Sound3D list not found: ${listPath}`);
+              }
+            }
+          } else if (sub1 === 'put' && rawKey) {
+            sound3DPlacements.push({
+              distance: d,
+              soundKey: rawKey.toLowerCase(),
+              x: evalNumArg(rawArgs, 0, env, 0),
+              y: evalNumArg(rawArgs, 1, env, 0),
+            });
+          }
+          continue;
+        }
+
+        if (root === 'rollingnoise' && sub1 === 'change') {
+          rollingNoiseChanges.push({
+            distance: d,
+            index: Math.trunc(evalNumArg(rawArgs, 0, env, 0)),
+          });
+          continue;
+        }
+
+        if (root === 'flangenoise' && sub1 === 'change') {
+          flangeNoiseChanges.push({
+            distance: d,
+            index: Math.trunc(evalNumArg(rawArgs, 0, env, 0)),
+          });
+          continue;
+        }
+
         continue;
       }
 
@@ -522,6 +605,10 @@ export async function parseRouteMapFromVfs(
   stationStops.sort((a, b) => a.distance - b.distance);
   fogs.sort((a, b) => a.distance - b.distance);
   backgrounds.sort((a, b) => a.distance - b.distance);
+  soundTriggers.sort((a, b) => a.distance - b.distance);
+  sound3DPlacements.sort((a, b) => a.distance - b.distance);
+  rollingNoiseChanges.sort((a, b) => a.distance - b.distance);
+  flangeNoiseChanges.sort((a, b) => a.distance - b.distance);
 
   return {
     entryPath: entryMapPath,
@@ -540,6 +627,12 @@ export async function parseRouteMapFromVfs(
     fogs,
     light,
     backgrounds,
+    sounds,
+    sounds3D,
+    soundTriggers,
+    sound3DPlacements,
+    rollingNoiseChanges,
+    flangeNoiseChanges,
     skippedPutBetweenCount,
     warnings,
   };

@@ -104,6 +104,24 @@ export interface ParsedRouteMap {
   fogs: FogEvent[];
   light: LightState;
   backgrounds: Array<{ distance: number; structureKey: string }>;
+  sounds: Map<string, string>;
+  sounds3D: Map<string, string>;
+  soundTriggers: RouteSoundTrigger[];
+  sound3DPlacements: RouteSound3DPlacement[];
+  rollingNoiseChanges: Array<{ distance: number; index: number }>;
+  flangeNoiseChanges: Array<{ distance: number; index: number }>;
   skippedPutBetweenCount: number;
   warnings: string[];
+}
+
+export interface RouteSoundTrigger {
+  distance: number;
+  soundKey: string;
+}
+
+export interface RouteSound3DPlacement {
+  distance: number;
+  soundKey: string;
+  x: number;
+  y: number;
 }

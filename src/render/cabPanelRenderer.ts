@@ -220,7 +220,7 @@ export class CabPanelRenderer {
     const base = this.panel.base;
     const panelW = Math.max(1, base.right - base.left);
     const panelH = Math.max(1, base.bottom - base.top);
-    const scale = Math.min(this.canvas.width / panelW, this.canvas.height / panelH);
+    const scale = Math.max(this.canvas.width / panelW, this.canvas.height / panelH);
     const drawW = panelW * scale;
     const drawH = panelH * scale;
     const offsetX = (this.canvas.width - drawW) * 0.5 - base.left * scale;

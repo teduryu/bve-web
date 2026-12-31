@@ -7,11 +7,38 @@ import {
   parseForceTableCsv,
   parsePerformanceIndexText,
 } from './performance.ts';
-import type { LoadedVehicleSpec, PanelConfig } from './types.ts';
+import {
+  parseMotorNoiseIndexText,
+  parseMotorNoiseTableCsv,
+  parseVehicleSoundText,
+} from './sound.ts';
+import type {
+  LoadedVehicleSpec,
+  MotorNoiseConfig,
+  MotorNoiseTable,
+  PanelConfig,
+  VehicleSoundConfig,
+} from './types.ts';
+
+async function loadOptionalMotorCsv(
+  vfs: VirtualFileSystem,
+  basePath: string,
+  relPath: string | null,
+  warnings: string[],
+): Promise<MotorNoiseTable | null> {
+  if (!relPath) return null;
+  const resolved = resolveRelativePath(basePath, relPath);
+  if (!vfs.has(resolved)) {
+    warnings.push(`MotorNoise table not found: ${resolved}`);
+    return null;
+  }
+  const txt = await vfs.readText(resolved);
+  return parseMotorNoiseTableCsv(txt.text);
+}
 
 /**
  * Loads a complete BVE 5/6 vehicle definition (`Vehicle 0.03 / 2.00`, `Parameters`,
- * `PerformanceCurve`, and `Panel`) from a `VirtualFileSystem`.
+ * `PerformanceCurve`, `Panel`, `Sound`, and `MotorNoise`) from a `VirtualFileSystem`.
  */
 export async function loadVehicleFromVfs(
   vfs: VirtualFileSystem,
@@ -21,10 +48,12 @@ export async function loadVehicleFromVfs(
   let parameters = createDefaultVehicleParameters();
   let performance = createDefaultPerformanceTable();
   let panel: PanelConfig | null = null;
+  let sound: VehicleSoundConfig | null = null;
+  let motorNoise: MotorNoiseConfig | null = null;
 
   if (!vfs.has(vehiclePath)) {
     warnings.push(`Vehicle file not found: ${vehiclePath}`);
-    return { vehiclePath, parameters, performance, panel, warnings };
+    return { vehiclePath, parameters, performance, panel, sound, motorNoise, warnings };
   }
 
   const vehText = await vfs.readText(vehiclePath);
@@ -77,11 +106,40 @@ export async function loadVehicleFromVfs(
     }
   }
 
+  if (vehConfig.sound) {
+    const soundPath = resolveRelativePath(vehiclePath, vehConfig.sound);
+    if (vfs.has(soundPath)) {
+      const sndText = await vfs.readText(soundPath);
+      sound = parseVehicleSoundText(sndText.text, soundPath);
+    } else {
+      warnings.push(`Sound file not found: ${soundPath}`);
+    }
+  }
+
+  if (vehConfig.motorNoise) {
+    const mnPath = resolveRelativePath(vehiclePath, vehConfig.motorNoise);
+    if (vfs.has(mnPath)) {
+      const mnText = await vfs.readText(mnPath);
+      const idx = parseMotorNoiseIndexText(mnText.text);
+      const [powerVolume, powerFrequency, brakeVolume, brakeFrequency] = await Promise.all([
+        loadOptionalMotorCsv(vfs, mnPath, idx.powerVolumePath, warnings),
+        loadOptionalMotorCsv(vfs, mnPath, idx.powerFrequencyPath, warnings),
+        loadOptionalMotorCsv(vfs, mnPath, idx.brakeVolumePath, warnings),
+        loadOptionalMotorCsv(vfs, mnPath, idx.brakeFrequencyPath, warnings),
+      ]);
+      motorNoise = { powerVolume, powerFrequency, brakeVolume, brakeFrequency };
+    } else {
+      warnings.push(`MotorNoise file not found: ${mnPath}`);
+    }
+  }
+
   return {
     vehiclePath,
     parameters,
     performance,
     panel,
+    sound,
+    motorNoise,
     warnings,
   };
 }

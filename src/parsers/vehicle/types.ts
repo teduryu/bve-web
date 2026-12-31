@@ -122,10 +122,41 @@ export interface PanelConfig {
   elements: PanelElement[];
 }
 
+export interface VehicleSoundConfig {
+  motor: Map<number, string>;
+  run: Map<number, string>;
+  flange: Map<number, string>;
+  horn: { primary?: string; secondary?: string; music?: string };
+  brake: { bcReleaseHigh?: string; bcRelease?: string; bcReleaseFull?: string };
+  brakeHandle: { min?: string; release?: string; apply?: string; max?: string };
+  masterController: { min?: string; down?: string; up?: string; max?: string };
+  reverser: { on?: string; off?: string };
+  compressor: { attack?: string; loop?: string; release?: string };
+  door: { openLeft?: string; openRight?: string; closeLeft?: string; closeRight?: string };
+}
+
+export interface MotorNoiseChannelPoint {
+  speedKmh: number;
+  value: number;
+}
+
+export interface MotorNoiseTable {
+  channels: Map<number, MotorNoiseChannelPoint[]>;
+}
+
+export interface MotorNoiseConfig {
+  powerVolume: MotorNoiseTable | null;
+  powerFrequency: MotorNoiseTable | null;
+  brakeVolume: MotorNoiseTable | null;
+  brakeFrequency: MotorNoiseTable | null;
+}
+
 export interface LoadedVehicleSpec {
   vehiclePath: string;
   parameters: VehicleParameters;
   performance: PerformanceTable;
   panel: PanelConfig | null;
+  sound: VehicleSoundConfig | null;
+  motorNoise: MotorNoiseConfig | null;
   warnings: string[];
 }

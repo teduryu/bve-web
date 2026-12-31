@@ -8,9 +8,19 @@ export {
   sampleForceCurve,
   type ParsedPerformanceIndex,
 } from './performance.ts';
+export {
+  parseMotorNoiseIndexText,
+  parseMotorNoiseTableCsv,
+  parseVehicleSoundText,
+  sampleMotorNoiseChannel,
+  type ParsedMotorNoiseIndex,
+} from './sound.ts';
 export type {
   ForceCurveRow,
   LoadedVehicleSpec,
+  MotorNoiseChannelPoint,
+  MotorNoiseConfig,
+  MotorNoiseTable,
   PanelBaseConfig,
   PanelConfig,
   PanelDigitalGauge,
@@ -20,4 +30,5 @@ export type {
   PanelPilotLamp,
   PerformanceTable,
   VehicleParameters,
+  VehicleSoundConfig,
 } from './types.ts';

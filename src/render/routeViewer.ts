@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TrainAudioEngine } from '../audio/index.ts';
 import { parseDirectXText } from '../parsers/directx/index.ts';
 import type { ParsedRouteMap, StructurePlacement } from '../parsers/map/index.ts';
 import type { LoadedVehicleSpec } from '../parsers/vehicle/index.ts';
@@ -71,6 +72,7 @@ export class RouteViewer3D {
   private readonly trackLinesGroup = new THREE.Group();
   private readonly structuresGroup = new THREE.Group();
   private readonly cabPanel: CabPanelRenderer | null;
+  private readonly audio = new TrainAudioEngine();
 
   private vfs: VirtualFileSystem | null = null;
   private textureLoader: VfsTextureLoader | null = null;
@@ -154,6 +156,10 @@ export class RouteViewer3D {
     return this.physics;
   }
 
+  get audioEngine(): TrainAudioEngine {
+    return this.audio;
+  }
+
   private bindPointerLook(): void {
     const dom = this.renderer.domElement;
     dom.style.cursor = 'grab';
@@ -201,6 +207,8 @@ export class RouteViewer3D {
     this.physics = new TrainPhysicsEngine(spec ?? undefined);
     this.physics.reset(this.currentDistance, true);
 
+    this.audio.setVehicle(vfs, spec);
+
     if (spec) {
       this.cabViewOffset = {
         x: spec.parameters.viewPoint.x,
@@ -239,6 +247,7 @@ export class RouteViewer3D {
     this.textureLoader = new VfsTextureLoader(vfs);
     this.routeMap = map;
     this.alignment = new RouteAlignment(map, 2.0);
+    this.audio.setRoute(vfs, map);
     this.expanded = expandRoutePlacements(map);
 
     const [ar, ag, ab] = map.light.ambient;
@@ -521,8 +530,10 @@ export class RouteViewer3D {
         this.updateStreamingWindow();
       }
 
-      this.updateCameraFromPose(this.alignment.sampleOwnPose(this.currentDistance));
+      const activePose = this.alignment.sampleOwnPose(this.currentDistance);
+      this.updateCameraFromPose(activePose);
       this.cabPanel?.render(telemetry, dt);
+      this.audio.update(telemetry, activePose);
       this.emitHud(false);
     }
 
@@ -562,6 +573,7 @@ export class RouteViewer3D {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
+    this.audio.dispose();
     this.clearRoute();
     this.renderer.dispose();
   }
