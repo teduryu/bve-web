@@ -22,6 +22,8 @@ export interface ParsedVehicleConfig {
   panel: string | null;
   sound: string | null;
   motorNoise: string | null;
+  /** Legacy BVE 5.0–5.7 (`Bvets Vehicle 0.03` / `1.00`) `Ats = ...` key */
+  ats: string | null;
   ats32: string | null;
   ats64: string | null;
 }
@@ -126,6 +128,7 @@ export function parseVehicleConfigText(text: string): ParsedVehicleConfig {
     panel: null,
     sound: null,
     motorNoise: null,
+    ats: null,
     ats32: null,
     ats64: null,
   };
@@ -153,6 +156,9 @@ export function parseVehicleConfigText(text: string): ParsedVehicleConfig {
         break;
       case 'motornoise':
         result.motorNoise = val;
+        break;
+      case 'ats':
+        result.ats = val;
         break;
       case 'ats32':
         result.ats32 = val;

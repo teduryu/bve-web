@@ -41,11 +41,13 @@ export interface AssetFootprintSummary {
 }
 
 export interface PluginAuditSummary {
+  atsPath: string | null;
   ats32Path: string | null;
   ats64Path: string | null;
   dllFilesInVfs: string[];
   hasDetailManager: boolean;
   hasBveEx: boolean;
+  scenarioUsesBveEx: boolean;
   bveExIndicators: string[];
 }
 
@@ -80,6 +82,18 @@ export interface AuditReport {
   readinessTier: ReadinessTier;
   recommendations: string[];
 }
+
+interface CachedVfsScan {
+  discovered: DiscoveredScenario[];
+  directX: DirectXAuditSummary;
+  assets: AssetFootprintSummary;
+  dllFilesInVfs: string[];
+  hasDetailManager: boolean;
+  bveExIndicators: string[];
+  textXPaths: string[];
+}
+
+const vfsScanCache = new WeakMap<VirtualFileSystem, CachedVfsScan>();
 
 const TEXTURE_EXTS = new Set(['.png', '.bmp', '.dds', '.jpg', '.jpeg', '.tga', '.gif', '.webp']);
 const AUDIO_EXTS = new Set(['.wav', '.ogg', '.mp3', '.flac', '.m4a']);
@@ -144,10 +158,105 @@ function increment(map: Record<string, number>, key: string, delta = 1): void {
   map[key] = (map[key] ?? 0) + delta;
 }
 
+async function getOrScanVfs(vfs: VirtualFileSystem): Promise<CachedVfsScan> {
+  const cached = vfsScanCache.get(vfs);
+  if (cached) return cached;
+
+  const discovered = await discoverScenarios(vfs);
+
+  const directX: DirectXAuditSummary = {
+    totalFiles: 0,
+    totalBytes: 0,
+    byFormat: { txt: 0, bin: 0, tzip: 0, bzip: 0, invalid: 0 },
+    templateCounts: {},
+    sampleTextModelPath: null,
+  };
+
+  const assets: AssetFootprintSummary = {
+    texturesByExt: {},
+    audioByExt: {},
+    totalTextureBytes: 0,
+    totalAudioBytes: 0,
+    estimatedPcmRamBytes: 0,
+  };
+
+  const dllFilesInVfs: string[] = [];
+  const bveExIndicators: string[] = [];
+  const textXPaths: string[] = [];
+  let hasDetailManager = false;
+
+  for (const entry of vfs.listFiles()) {
+    const lowerPath = entry.path.toLowerCase();
+
+    if (entry.ext === '.x') {
+      directX.totalFiles += 1;
+      directX.totalBytes += entry.size;
+      const bytes = await entry.readBytes();
+      const info = inspectDirectXHeader(bytes);
+      directX.byFormat[info.format] += 1;
+      for (const tpl of info.templates) {
+        increment(directX.templateCounts, tpl);
+      }
+      if (info.format === 'txt') {
+        textXPaths.push(entry.path);
+        if (!directX.sampleTextModelPath) {
+          directX.sampleTextModelPath = entry.path;
+        }
+      }
+    } else if (TEXTURE_EXTS.has(entry.ext)) {
+      const bucket = assets.texturesByExt[entry.ext] ?? { count: 0, bytes: 0 };
+      bucket.count += 1;
+      bucket.bytes += entry.size;
+      assets.texturesByExt[entry.ext] = bucket;
+      assets.totalTextureBytes += entry.size;
+    } else if (AUDIO_EXTS.has(entry.ext)) {
+      const bucket = assets.audioByExt[entry.ext] ?? { count: 0, bytes: 0 };
+      bucket.count += 1;
+      bucket.bytes += entry.size;
+      assets.audioByExt[entry.ext] = bucket;
+      assets.totalAudioBytes += entry.size;
+      const multiplier = entry.ext === '.wav' ? 2 : 8;
+      assets.estimatedPcmRamBytes += entry.size * multiplier;
+    } else if (entry.ext === '.dll') {
+      dllFilesInVfs.push(entry.path);
+    }
+
+    if (lowerPath.includes('detailmanager') || lowerPath.includes('detailmodules')) {
+      hasDetailManager = true;
+    }
+    if (
+      lowerPath.includes('bveex') ||
+      lowerPath.includes('atsex') ||
+      lowerPath.includes('dxdynamictexture')
+    ) {
+      bveExIndicators.push(entry.path);
+    }
+  }
+
+  const scan: CachedVfsScan = {
+    discovered,
+    directX,
+    assets,
+    dllFilesInVfs: dllFilesInVfs.sort(),
+    hasDetailManager,
+    bveExIndicators: bveExIndicators.sort(),
+    textXPaths: textXPaths.sort(),
+  };
+
+  vfsScanCache.set(vfs, scan);
+  return scan;
+}
+
+export async function getTextDirectXPaths(vfs: VirtualFileSystem): Promise<string[]> {
+  const scan = await getOrScanVfs(vfs);
+  return scan.textXPaths;
+}
+
 export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: string): Promise<AuditReport> {
+  const scan = await getOrScanVfs(vfs);
   const warnings: AuditWarning[] = [];
   const missingSet = new Set<string>();
-  const discovered = await discoverScenarios(vfs);
+  const { discovered, directX, assets, dllFilesInVfs, hasDetailManager, bveExIndicators } = scan;
 
   const selected =
     (targetScenarioPath
@@ -160,7 +269,7 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
     warnings.push({
       severity: 'error',
       category: 'missing_file',
-      message: 'BveTs Scenario 2.00 ヘッダーを持つシナリオファイルが見つかりませんでした。',
+      message: 'BveTs Scenario ヘッダーを持つシナリオファイルが見つかりませんでした。',
     });
   } else if (selected.hadFallback) {
     warnings.push({
@@ -180,6 +289,7 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
   };
 
   let vehicleConfig: ParsedVehicleConfig | null = null;
+  let scenarioUsesBveEx = false;
   const visitedMaps = new Set<string>();
 
   async function scanMapFile(mapPath: string): Promise<void> {
@@ -214,9 +324,21 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
       // include 'path'
       const incMatch = /^include\s+['"]([^'"]+)['"]$/i.exec(stmt);
       if (incMatch?.[1]) {
+        const incTarget = incMatch[1];
+        // BveEX uses dummy `include '[[BveEx::NOMPI]] ...'` lines to show install errors when BveEX is absent
+        if (incTarget.includes('[[BveEx::NOMPI]]') || incTarget.includes('[[AtsEx::NOMPI]]')) {
+          scenarioUsesBveEx = true;
+          warnings.push({
+            severity: 'info',
+            category: 'plugin',
+            message: `BveEX マッププラグイン要求ダミー include をスキップしました (${mapPath})`,
+            file: mapPath,
+          });
+          continue;
+        }
         mapSummary.includeCount += 1;
         increment(mapSummary.statementCounts, 'include');
-        const resolved = resolveRelativePath(mapPath, incMatch[1]);
+        const resolved = resolveRelativePath(mapPath, incTarget);
         await scanMapFile(resolved);
         continue;
       }
@@ -228,9 +350,10 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
       }
 
       // Map element statement: Element[key].Method(...) or Element.Sub.Method(...)
-      const elemMatch = /^([a-zA-Z][a-zA-Z0-9]*)(?:\[[^\]]*\])?(?:\.([a-zA-Z][a-zA-Z0-9]*))?(?:\.([a-zA-Z][a-zA-Z0-9]*))?\s*\(/.exec(
-        stmt,
-      );
+      const elemMatch =
+        /^([a-zA-Z][a-zA-Z0-9]*)(?:\[[^\]]*\])?(?:\.([a-zA-Z][a-zA-Z0-9]*))?(?:\.([a-zA-Z][a-zA-Z0-9]*))?\s*\(/.exec(
+          stmt,
+        );
       if (elemMatch?.[1]) {
         const root = elemMatch[1];
         const sub1 = elemMatch[2];
@@ -257,7 +380,10 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
   }
 
   if (selected) {
-    // Scan first route candidate (and verify all route candidates exist)
+    if (selected.path.toLowerCase().includes('bveex') || selected.path.toLowerCase().includes('atsex')) {
+      scenarioUsesBveEx = true;
+    }
+
     for (let i = 0; i < selected.parsed.routes.length; i++) {
       const routeRel = selected.parsed.routes[i]!.path;
       const routePath = resolveRelativePath(selected.path, routeRel);
@@ -268,7 +394,6 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
       }
     }
 
-    // Parse first vehicle candidate
     if (selected.parsed.vehicles.length > 0) {
       const vehRel = selected.parsed.vehicles[0]!.path;
       const vehPath = resolveRelativePath(selected.path, vehRel);
@@ -277,6 +402,14 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
       } else {
         const decoded = await vfs.readText(vehPath);
         vehicleConfig = parseVehicleConfigText(decoded.text);
+        const atsRefs = [vehicleConfig.ats, vehicleConfig.ats32, vehicleConfig.ats64];
+        if (
+          atsRefs.some(
+            (ref) => ref && (ref.toLowerCase().includes('bveex') || ref.toLowerCase().includes('atsex')),
+          )
+        ) {
+          scenarioUsesBveEx = true;
+        }
         const vehicleRefs = [
           vehicleConfig.performanceCurve,
           vehicleConfig.parameters,
@@ -295,83 +428,17 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
     }
   }
 
-  // Scan all .x, texture, audio, and plugin files across the loaded VFS
-  const directX: DirectXAuditSummary = {
-    totalFiles: 0,
-    totalBytes: 0,
-    byFormat: { txt: 0, bin: 0, tzip: 0, bzip: 0, invalid: 0 },
-    templateCounts: {},
-    sampleTextModelPath: null,
-  };
-
-  const assets: AssetFootprintSummary = {
-    texturesByExt: {},
-    audioByExt: {},
-    totalTextureBytes: 0,
-    totalAudioBytes: 0,
-    estimatedPcmRamBytes: 0,
-  };
-
-  const dllFilesInVfs: string[] = [];
-  const bveExIndicators: string[] = [];
-  let hasDetailManager = false;
-
-  for (const entry of vfs.listFiles()) {
-    const lowerPath = entry.path.toLowerCase();
-
-    if (entry.ext === '.x') {
-      directX.totalFiles += 1;
-      directX.totalBytes += entry.size;
-      const bytes = await entry.readBytes();
-      const info = inspectDirectXHeader(bytes);
-      directX.byFormat[info.format] += 1;
-      for (const tpl of info.templates) {
-        increment(directX.templateCounts, tpl);
-      }
-      if (info.format === 'txt' && !directX.sampleTextModelPath) {
-        directX.sampleTextModelPath = entry.path;
-      }
-    } else if (TEXTURE_EXTS.has(entry.ext)) {
-      const bucket = assets.texturesByExt[entry.ext] ?? { count: 0, bytes: 0 };
-      bucket.count += 1;
-      bucket.bytes += entry.size;
-      assets.texturesByExt[entry.ext] = bucket;
-      assets.totalTextureBytes += entry.size;
-    } else if (AUDIO_EXTS.has(entry.ext)) {
-      const bucket = assets.audioByExt[entry.ext] ?? { count: 0, bytes: 0 };
-      bucket.count += 1;
-      bucket.bytes += entry.size;
-      assets.audioByExt[entry.ext] = bucket;
-      assets.totalAudioBytes += entry.size;
-      // 16-bit WAV expands ~2x into 32-bit float PCM; compressed audio ~8x
-      const multiplier = entry.ext === '.wav' ? 2 : 8;
-      assets.estimatedPcmRamBytes += entry.size * multiplier;
-    } else if (entry.ext === '.dll') {
-      dllFilesInVfs.push(entry.path);
-    }
-
-    if (lowerPath.includes('detailmanager') || lowerPath.includes('detailmodules')) {
-      hasDetailManager = true;
-    }
-    if (
-      lowerPath.includes('bveex') ||
-      lowerPath.includes('atsex') ||
-      lowerPath.includes('dxdynamictexture')
-    ) {
-      bveExIndicators.push(entry.path);
-    }
-  }
-
   const plugins: PluginAuditSummary = {
+    atsPath: vehicleConfig?.ats ?? null,
     ats32Path: vehicleConfig?.ats32 ?? null,
     ats64Path: vehicleConfig?.ats64 ?? null,
-    dllFilesInVfs: dllFilesInVfs.sort(),
+    dllFilesInVfs,
     hasDetailManager,
     hasBveEx: bveExIndicators.length > 0,
-    bveExIndicators: bveExIndicators.sort(),
+    scenarioUsesBveEx,
+    bveExIndicators,
   };
 
-  // Generate actionable warnings & recommendations
   const recommendations: string[] = [];
   const binaryOrZipX = directX.byFormat.bin + directX.byFormat.tzip + directX.byFormat.bzip;
   if (binaryOrZipX > 0) {
@@ -381,17 +448,16 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
       message: `バイナリ/圧縮形式の DirectX .x が ${binaryOrZipX} 件含まれています（bin: ${directX.byFormat.bin}, tzip: ${directX.byFormat.tzip}, bzip: ${directX.byFormat.bzip}）。`,
     });
     recommendations.push(
-      'バイナリ/圧縮 .x が検出されました。MS0/MS1 の段階でカスタム .x パーサーに bin/MSZIP 展開を組み込むことを推奨します。',
+      'バイナリ/圧縮 .x が検出されました。テキスト .x で大半を先行表示しつつ、必要に応じて bin 展開を追加してください。',
     );
   }
 
   if (assets.texturesByExt['.dds']) {
     warnings.push({
-      severity: 'warn',
+      severity: 'info',
       category: 'model',
-      message: `DDS テクスチャが ${assets.texturesByExt['.dds'].count} 枚あります（Three.js の DDSLoader 対応が必要）。`,
+      message: `DDS テクスチャが ${assets.texturesByExt['.dds'].count} 枚あります（DDSLoader で対応済み）。`,
     });
-    recommendations.push('DDS テクスチャ対応を MS1 に前倒ししてください。');
   }
 
   if (assets.estimatedPcmRamBytes > 256 * 1024 * 1024) {
@@ -399,7 +465,7 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
     warnings.push({
       severity: 'warn',
       category: 'audio',
-      message: `音声を一括デコードすると推定 ${mb} MB の PCM RAM を消費します。MS3 では Sound3D の LRU 遅延デコードが必須です。`,
+      message: `VFS 全体の音声を一括デコードすると推定 ${mb} MB の PCM RAM を消費します。MS3 では Sound3D の LRU 遅延デコードが必須です。`,
     });
   }
 
@@ -407,24 +473,25 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
     warnings.push({
       severity: 'info',
       category: 'syntax',
-      message: 'Structure.PutBetween が使用されています。MS1 ではスキップ/警告とし、MS4 で頂点変形を実装します。',
+      message: 'Structure.PutBetween が使用されています。MS1 ではスキップ/警告とし、後続フェーズで頂点変形を実装します。',
     });
   }
 
-  if (plugins.hasBveEx) {
+  const hasScenarioAts = Boolean(plugins.atsPath || plugins.ats32Path || plugins.ats64Path);
+  if (scenarioUsesBveEx) {
     warnings.push({
       severity: 'warn',
       category: 'plugin',
-      message: `BveEX / AtsEX 関連ファイルが ${plugins.bveExIndicators.length} 件検出されました。ブラウザ単体では動作しないため、標準走行モードでのフォールバックが必要です。`,
+      message: '選択中のシナリオは BveEX / AtsEX を使用しています。ブラウザ単体では標準走行モードへフォールバックします。',
     });
     recommendations.push(
       'BveEX 依存機能はブラウザ単体では再現不可のため、MS1〜MS3 は標準 IPlugin（No-op / 標準 ATS）で運転可能にする割り切りを維持してください。',
     );
-  } else if (plugins.ats32Path || plugins.ats64Path || plugins.dllFilesInVfs.length > 0) {
+  } else if (hasScenarioAts) {
     warnings.push({
       severity: 'warn',
       category: 'plugin',
-      message: `Windows ネイティブ DLL プラグインが検出されました（Ats32: ${plugins.ats32Path ?? 'なし'}, Ats64: ${plugins.ats64Path ?? 'なし'}）。`,
+      message: `選択中の車両は ATS プラグインを指定しています（Ats: ${plugins.atsPath ?? 'なし'}, Ats32: ${plugins.ats32Path ?? 'なし'}, Ats64: ${plugins.ats64Path ?? 'なし'}）。`,
     });
     recommendations.push(
       'MS1〜MS3 は TS 標準 IPlugin で進め、実 DLL が必要な場合は MS5 としてローカル WebSocket ブリッジを追加してください。',
@@ -442,17 +509,17 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
   }
 
   let readinessTier: ReadinessTier = 'ready_for_ms1';
-  if (plugins.hasBveEx) {
+  if (scenarioUsesBveEx) {
     readinessTier = 'bveex_detected';
-  } else if (plugins.ats32Path || plugins.ats64Path || plugins.dllFilesInVfs.length > 0) {
+  } else if (hasScenarioAts) {
     readinessTier = 'custom_ats_dll_present';
-  } else if (binaryOrZipX > 0) {
+  } else if (binaryOrZipX > 0 && directX.byFormat.txt === 0) {
     readinessTier = 'needs_binary_x_priority';
   }
 
   if (recommendations.length === 0) {
     recommendations.push(
-      'すべての .x がテキスト形式かつネイティブ DLL 依存もないため、そのまま MS0-Step4（最小 .x ビューア）と MS1 へ進めます。',
+      '選択中のシナリオは BveEX 非依存で参照解決も完了しています。そのまま MS1 へ進めます。',
     );
   }
 

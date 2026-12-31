@@ -23,9 +23,11 @@ describe('vfs/path', () => {
 });
 
 describe('vfs/encoding', () => {
-  it('extracts BVE header encoding', () => {
+  it('extracts BVE header encoding including optional spaces around colon', () => {
     expect(extractHeaderEncoding('BveTs Map 2.02:shift_jis')).toBe('shift_jis');
+    expect(extractHeaderEncoding('BveTs Map 2.02 : shift_jis')).toBe('shift_jis');
     expect(extractHeaderEncoding('BveTs Scenario 2.00:UTF-8')).toBe('utf-8');
+    expect(extractHeaderEncoding('BveTs Scenario 2.00 : utf-8')).toBe('utf-8');
     expect(extractHeaderEncoding('BveTs Map 2.02')).toBeNull();
   });
 

@@ -1,6 +1,7 @@
 export {
   auditVfs,
   discoverScenarios,
+  getTextDirectXPaths,
   type AssetFootprintSummary,
   type AuditReport,
   type AuditWarning,

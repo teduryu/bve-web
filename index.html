@@ -3,15 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>bve-web — MS0 シナリオ診断ツール</title>
+    <title>bve-web — MS0 シナリオ診断 &amp; .x 3D プレビューア</title>
   </head>
   <body>
     <div id="app">
       <header class="topbar">
         <div>
-          <h1>bve-web <span class="badge">MS0 Auditor</span></h1>
+          <h1>bve-web <span class="badge">MS0 Auditor + .x Viewer</span></h1>
           <p class="subtitle">
-            BVE Trainsim 5 / 6 シナリオをローカルのまま解析し、Map 構文・DirectX .x 形式・音声/画像容量・ATS DLL / BveEX 依存を診断します。
+            BVE Trainsim 5 / 6 シナリオをローカルのまま解析し、Map 構文・DirectX .x 3D プレビュー・音声/画像容量・ATS DLL / BveEX 依存を診断します。
           </p>
         </div>
         <div class="privacy-note">完全クライアント実行（データ送信なし）</div>
@@ -39,6 +39,34 @@
         <label for="scenario-select">検出されたシナリオ:</label>
         <select id="scenario-select"></select>
         <button id="btn-export-json" class="btn" type="button">診断レポート JSON を保存</button>
+      </section>
+
+      <section id="viewer-panel" class="card viewer-panel hidden">
+        <div class="viewer-header">
+          <h2>DirectX .x 3D プレビューア（txt 形式 + PNG/BMP/JPG/DDS）</h2>
+          <div class="viewer-toggles">
+            <label class="toggle-chip">
+              <input id="chk-wireframe" type="checkbox" />
+              ワイヤーフレーム
+            </label>
+            <label class="toggle-chip">
+              <input id="chk-doubleside" type="checkbox" checked />
+              両面表示
+            </label>
+            <button id="btn-reset-cam" class="btn btn-sm" type="button">カメラリセット</button>
+          </div>
+        </div>
+        <div class="viewer-controls">
+          <input
+            id="x-filter-input"
+            type="search"
+            class="text-input"
+            placeholder="モデルをパス検索（例: rail, pole, station, tokyu）"
+          />
+          <select id="x-model-select"></select>
+        </div>
+        <div id="x-viewport" class="x-viewport"></div>
+        <div id="x-model-stats" class="viewer-stats">モデルを選択するとここに統計情報が表示されます。</div>
       </section>
 
       <main id="report-root" class="report-root hidden"></main>
