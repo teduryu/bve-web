@@ -1,3 +1,4 @@
+import { decompressDirectXMszip, tokenizeDirectXBinary } from './binaryTokenizer.ts';
 import { decodeDirectXBytes, tokenizeDirectX, type XToken } from './tokenizer.ts';
 import type {
   DirectXFrame,
@@ -105,40 +106,70 @@ export class DirectXParseError extends Error {
  * Supports the 7 templates used across BVE 5/6 routes (Mesh, MeshNormals, MeshTextureCoords,
  * MeshMaterialList, Material, TextureFilename, MeshVertexColors) plus Frame / FrameTransformMatrix.
  */
+export function parseDirectX(input: Uint8Array | string): DirectXSceneIR {
+  return parseDirectXText(input);
+}
+
 export function parseDirectXText(input: Uint8Array | string): DirectXSceneIR {
-  let text: string;
   let encoding: 'utf-8' | 'shift_jis' = 'utf-8';
+  let headerStr: string;
+  let rawBytes: Uint8Array | null = null;
+  let bomOffset = 0;
 
   if (typeof input === 'string') {
-    text = input;
+    const clean = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
+    headerStr = clean.slice(0, 16);
   } else {
-    const decoded = decodeDirectXBytes(input);
-    text = decoded.text;
-    encoding = decoded.encoding;
+    rawBytes = input;
+    if (input.length >= 3 && input[0] === 0xef && input[1] === 0xbb && input[2] === 0xbf) {
+      bomOffset = 3;
+    }
+    const hdrSlice = input.subarray(bomOffset, bomOffset + 16);
+    headerStr = new TextDecoder('ascii').decode(hdrSlice);
   }
 
-  // Strip UTF-8 BOM if present
-  if (text.charCodeAt(0) === 0xfeff) {
-    text = text.slice(1);
-  }
-
-  if (text.length < 16 || text.slice(0, 4) !== 'xof ') {
+  if (headerStr.length < 16 || headerStr.slice(0, 4) !== 'xof ') {
     throw new DirectXParseError('Invalid DirectX .x header (missing "xof " signature).');
   }
 
-  const version = text.slice(4, 8);
-  const formatRaw = text.slice(8, 12).trim().toLowerCase();
-  const floatRaw = text.slice(12, 16).trim();
+  const version = headerStr.slice(4, 8);
+  const formatRaw = headerStr.slice(8, 12).trim().toLowerCase();
+  const floatRaw = headerStr.slice(12, 16).trim();
+  const floatBits: 32 | 64 = floatRaw === '0064' ? 64 : 32;
 
-  if (formatRaw !== 'txt') {
-    throw new DirectXParseError(
-      `Unsupported DirectX .x format "${formatRaw}" (only "txt" format is supported in PR #2).`,
-    );
+  let tokens: XToken[];
+  if (formatRaw === 'txt') {
+    if (typeof input === 'string') {
+      const clean = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
+      tokens = tokenizeDirectX(clean.slice(16));
+    } else {
+      const decoded = decodeDirectXBytes(rawBytes!.subarray(bomOffset + 16));
+      encoding = decoded.encoding;
+      tokens = tokenizeDirectX(decoded.text);
+    }
+  } else if (formatRaw === 'bin') {
+    if (!rawBytes) {
+      throw new DirectXParseError('Binary DirectX .x requires Uint8Array input.');
+    }
+    tokens = tokenizeDirectXBinary(rawBytes.subarray(bomOffset + 16), floatBits);
+  } else if (formatRaw === 'tzip') {
+    if (!rawBytes) {
+      throw new DirectXParseError('Compressed DirectX .x (tzip) requires Uint8Array input.');
+    }
+    const decompressed = decompressDirectXMszip(rawBytes.subarray(bomOffset + 16));
+    const decoded = decodeDirectXBytes(decompressed);
+    encoding = decoded.encoding;
+    tokens = tokenizeDirectX(decoded.text);
+  } else if (formatRaw === 'bzip') {
+    if (!rawBytes) {
+      throw new DirectXParseError('Compressed DirectX .x (bzip) requires Uint8Array input.');
+    }
+    const decompressed = decompressDirectXMszip(rawBytes.subarray(bomOffset + 16));
+    tokens = tokenizeDirectXBinary(decompressed, floatBits);
+  } else {
+    throw new DirectXParseError(`Unsupported DirectX .x format "${formatRaw}".`);
   }
 
-  const floatBits: 32 | 64 = floatRaw === '0064' ? 64 : 32;
-  const body = text.slice(16);
-  const tokens = tokenizeDirectX(body);
   const cursor = new TokenCursor(tokens);
 
   const warnings: string[] = [];

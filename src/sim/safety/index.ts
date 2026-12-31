@@ -22,3 +22,4 @@ export {
   type SafetyIntervention,
   type SafetyMode,
 } from './types.ts';
+export { WsSafetyPlugin, type WsBridgeStatus } from './wsPlugin.ts';

@@ -1,0 +1,199 @@
+import type { AiTrainCar, AiTrainDefinition } from '../parsers/map/index.ts';
+
+export type AiTrainPhase = 'waiting' | 'running' | 'dwelling' | 'finished';
+
+export interface ActiveAiCarInstance {
+  /** Unique key: `${trainKey}#${carIndex}` */
+  instanceKey: string;
+  trainKey: string;
+  trackKey: string;
+  direction: 1 | -1;
+  structureKey: string;
+  distanceM: number;
+  span: number;
+  speedKmh: number;
+}
+
+interface AiTrainRuntime {
+  def: AiTrainDefinition;
+  phase: AiTrainPhase;
+  headDistanceM: number;
+  speedMs: number;
+  nextStopIdx: number;
+  dwellRemainingSec: number;
+  maxSpeedMs: number;
+  accelMs2: number;
+  decelMs2: number;
+}
+
+const PROXIMITY_ACTIVATION_M = 2100;
+const DESPAWN_BEHIND_M = 450;
+
+/**
+ * Simulates BVE 5/6 `Train[]` AI oncoming & adjacent trains along their assigned tracks,
+ * including `Stop(decel, duration, accel, maxSpeed)` waypoints and articulated car offsets.
+ */
+export class AiTrainManager {
+  private readonly runtimes: AiTrainRuntime[] = [];
+
+  constructor(trains: readonly AiTrainDefinition[]) {
+    for (const def of trains) {
+      if (def.cars.length === 0) continue;
+      const firstStop = def.stops[0];
+      this.runtimes.push({
+        def,
+        phase: 'waiting',
+        headDistanceM: firstStop?.distance ?? 0,
+        speedMs: 0,
+        nextStopIdx: 0,
+        dwellRemainingSec: 0,
+        maxSpeedMs: (firstStop?.maxSpeedKmh ?? 55) / 3.6,
+        accelMs2: (firstStop?.accelKmhPerSec ?? 3.0) / 3.6,
+        decelMs2: (firstStop?.decelKmhPerSec ?? 2.5) / 3.6,
+      });
+    }
+  }
+
+  get totalTrains(): number {
+    return this.runtimes.length;
+  }
+
+  reset(playerDistanceM: number): void {
+    for (const rt of this.runtimes) {
+      const firstStop = rt.def.stops[0];
+      rt.phase = 'waiting';
+      rt.headDistanceM = firstStop?.distance ?? playerDistanceM + 800;
+      rt.speedMs = 0;
+      rt.nextStopIdx = 0;
+      rt.dwellRemainingSec = 0;
+      rt.maxSpeedMs = (firstStop?.maxSpeedKmh ?? 55) / 3.6;
+      rt.accelMs2 = (firstStop?.accelKmhPerSec ?? 3.0) / 3.6;
+      rt.decelMs2 = (firstStop?.decelKmhPerSec ?? 2.5) / 3.6;
+    }
+  }
+
+  /**
+   * Advances all AI trains by `dt` seconds and returns articulated car instances
+   * currently within `[playerDistanceM - behindM, playerDistanceM + forwardM]`.
+   */
+  step(
+    dt: number,
+    playerDistanceM: number,
+    simTimeSec: number,
+    behindM = 200,
+    forwardM = 700,
+  ): ActiveAiCarInstance[] {
+    const safeDt = Math.max(0, Math.min(0.1, dt));
+    const visibleCars: ActiveAiCarInstance[] = [];
+
+    for (const rt of this.runtimes) {
+      const { def } = rt;
+
+      if (rt.phase === 'waiting') {
+        const shouldActivateByTime =
+          def.enableTimeSec !== null && simTimeSec >= def.enableTimeSec;
+        const distToStart = Math.abs(rt.headDistanceM - playerDistanceM);
+        const shouldActivateByProximity =
+          def.enableTimeSec === null && distToStart <= PROXIMITY_ACTIVATION_M;
+
+        if (shouldActivateByTime || shouldActivateByProximity) {
+          const firstStop = def.stops[0];
+          if (firstStop && firstStop.stopDurationSec > 0) {
+            rt.phase = 'dwelling';
+            rt.dwellRemainingSec = Math.min(firstStop.stopDurationSec, 12);
+            rt.speedMs = 0;
+            rt.nextStopIdx = 1;
+          } else {
+            rt.phase = 'running';
+            rt.speedMs = rt.maxSpeedMs * 0.7;
+            rt.nextStopIdx = def.stops.length > 1 ? 1 : def.stops.length;
+          }
+        } else {
+          continue;
+        }
+      }
+
+      if (rt.phase === 'finished') continue;
+
+      if (rt.phase === 'dwelling') {
+        rt.dwellRemainingSec = Math.max(0, rt.dwellRemainingSec - safeDt);
+        rt.speedMs = 0;
+        if (rt.dwellRemainingSec <= 0) {
+          rt.phase = 'running';
+        }
+      } else if (rt.phase === 'running') {
+        const targetStop = def.stops[rt.nextStopIdx];
+        if (targetStop) {
+          const remaining = (targetStop.distance - rt.headDistanceM) * def.direction;
+          const brakingDist = (rt.speedMs * rt.speedMs) / Math.max(0.2, 2 * rt.decelMs2);
+
+          if (remaining <= 1.0) {
+            // Reached stop waypoint
+            rt.headDistanceM = targetStop.distance;
+            rt.maxSpeedMs = targetStop.maxSpeedKmh / 3.6;
+            rt.accelMs2 = targetStop.accelKmhPerSec / 3.6;
+            rt.decelMs2 = targetStop.decelKmhPerSec / 3.6;
+            rt.nextStopIdx += 1;
+            if (targetStop.stopDurationSec > 0) {
+              rt.phase = 'dwelling';
+              rt.dwellRemainingSec = Math.min(targetStop.stopDurationSec, 15);
+              rt.speedMs = 0;
+            }
+          } else if (targetStop.stopDurationSec > 0 && remaining <= brakingDist + 3) {
+            // Decelerate smoothly into station stop
+            rt.speedMs = Math.max(0.5, rt.speedMs - rt.decelMs2 * safeDt);
+          } else if (rt.speedMs < rt.maxSpeedMs) {
+            rt.speedMs = Math.min(rt.maxSpeedMs, rt.speedMs + rt.accelMs2 * safeDt);
+          } else if (rt.speedMs > rt.maxSpeedMs) {
+            rt.speedMs = Math.max(rt.maxSpeedMs, rt.speedMs - rt.decelMs2 * safeDt);
+          }
+        } else {
+          // Cruise smoothly past final waypoint
+          if (rt.speedMs < rt.maxSpeedMs) {
+            rt.speedMs = Math.min(rt.maxSpeedMs, rt.speedMs + rt.accelMs2 * safeDt);
+          }
+        }
+
+        rt.headDistanceM += def.direction * rt.speedMs * safeDt;
+
+        // Mark oncoming trains finished once well behind player
+        if (def.direction < 0 && rt.headDistanceM < playerDistanceM - DESPAWN_BEHIND_M) {
+          rt.phase = 'finished';
+          continue;
+        }
+      }
+
+      // Emit visible articulated cars
+      const minVis = playerDistanceM - behindM;
+      const maxVis = playerDistanceM + forwardM;
+      const cars: readonly AiTrainCar[] = def.cars;
+      for (let i = 0; i < cars.length; i++) {
+        const car = cars[i]!;
+        // For oncoming trains (dir=-1), car offsets trail behind the head in +distance direction
+        const carDist = rt.headDistanceM + car.distance * def.direction;
+        if (carDist >= minVis && carDist <= maxVis) {
+          visibleCars.push({
+            instanceKey: `${def.key}#${i}`,
+            trainKey: def.key,
+            trackKey: def.trackKey,
+            direction: def.direction,
+            structureKey: car.structureKey,
+            distanceM: carDist,
+            span: Math.max(5, car.span || car.z || 20),
+            speedKmh: rt.speedMs * 3.6,
+          });
+        }
+      }
+    }
+
+    return visibleCars;
+  }
+
+  getActiveTrainCount(): number {
+    let n = 0;
+    for (const rt of this.runtimes) {
+      if (rt.phase === 'running' || rt.phase === 'dwelling') n += 1;
+    }
+    return n;
+  }
+}

@@ -67,6 +67,7 @@ const safetyModeSelect = document.getElementById('safety-mode-select') as HTMLSe
 const safetyBadge = document.getElementById('safety-badge') as HTMLElement;
 const btnAtsConfirm = document.getElementById('btn-ats-confirm') as HTMLButtonElement;
 const btnAtsReset = document.getElementById('btn-ats-reset') as HTMLButtonElement;
+const btnWsBridge = document.getElementById('btn-ws-bridge') as HTMLButtonElement;
 const cabNotchReadout = document.getElementById('cab-notch-readout') as HTMLElement;
 
 const reportRoot = document.getElementById('report-root') as HTMLElement;
@@ -160,7 +161,7 @@ function updateRouteHud(hud: RouteHudState): void {
   routeHudEl.innerHTML =
     `距離程: <strong>${hud.distance.toFixed(1)} m</strong> / ${hud.maxDistance.toFixed(0)} m${nextStStr}<br>` +
     `線形: ${curveStr} | 勾配: ${gradStr} | カント: ${hud.cantMm} mm<br>` +
-    `表示中ストラクチャ: ${hud.visibleInstances.toLocaleString()} (読込済: ${hud.cachedModels}, スキップ: ${hud.failedModels})`;
+    `表示中ストラクチャ: ${hud.visibleInstances.toLocaleString()} (読込済: ${hud.cachedModels}, スキップ: ${hud.failedModels})${hud.activeAiTrains > 0 ? ` | 走行中AI列車: ${hud.activeAiTrains}` : ''}`;
 
   if (!isScrubbing) {
     routeDistSlider.value = String(Math.round(hud.distance));
@@ -182,6 +183,9 @@ function updateRouteHud(hud: RouteHudState): void {
   // MS4 Safety HUD badge & mode selector sync
   const sf = hud.safety;
   lastAtsAlarmActive = sf.alarmActive;
+  const wsLabels = { disconnected: 'DLL(WS): OFF', connecting: 'DLL(WS): 接続中…', connected: 'DLL(WS): ON', error: 'DLL(WS): 未検出' };
+  btnWsBridge.textContent = wsLabels[hud.wsBridgeStatus];
+  btnWsBridge.classList.toggle('primary', hud.wsBridgeStatus === 'connected');
   if (safetyModeSelect.value !== sf.mode) {
     safetyModeSelect.value = sf.mode;
   }
@@ -314,8 +318,9 @@ async function loadSelectedRouteInto3D(vfs: VirtualFileSystem, report: AuditRepo
 
     const putBetweenNote =
       stats.putBetweenCount > 0 ? ` (内 PutBetween ${stats.putBetweenCount})` : '';
+    const aiNote = stats.aiTrainCount > 0 ? ` | AI列車 ${stats.aiTrainCount} 本` : '';
     routeSummaryEl.textContent =
-      `${vehicleNote} | 距離程 ${stats.minDistance.toFixed(0)}m〜${stats.maxDistance.toFixed(0)}m | 登録ストラクチャ ${stats.structureDefinitions.toLocaleString()} 種 | 配置 ${stats.totalPlacements.toLocaleString()}${putBetweenNote}`;
+      `${vehicleNote} | 距離程 ${stats.minDistance.toFixed(0)}m〜${stats.maxDistance.toFixed(0)}m | 登録ストラクチャ ${stats.structureDefinitions.toLocaleString()} 種 | 配置 ${stats.totalPlacements.toLocaleString()}${putBetweenNote}${aiNote}`;
   } catch (err) {
     routeHudEl.textContent = `路線読み込みエラー: ${(err as Error).message}`;
   }
@@ -574,6 +579,16 @@ btnAtsConfirm.addEventListener('click', () => {
 btnAtsReset.addEventListener('click', () => {
   routeViewer?.audioEngine.unlock();
   routeViewer?.pressAtsKey(AtsKey.B1);
+});
+
+btnWsBridge.addEventListener('click', () => {
+  if (!routeViewer) return;
+  const cur = routeViewer.getWsBridgeStatus();
+  if (cur === 'connected' || cur === 'connecting') {
+    routeViewer.disconnectWsBridge();
+  } else {
+    routeViewer.connectWsBridge('ws://127.0.0.1:49200');
+  }
 });
 
 btnRoutePlay.addEventListener('click', () => {
