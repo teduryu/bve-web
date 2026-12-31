@@ -1,0 +1,169 @@
+export interface WeightedPath {
+  path: string;
+  weight: number;
+}
+
+export interface ParsedScenario {
+  header: string;
+  title: string;
+  routeTitle: string;
+  vehicleTitle: string;
+  author: string;
+  comment: string;
+  image: string | null;
+  routes: WeightedPath[];
+  vehicles: WeightedPath[];
+}
+
+export interface ParsedVehicleConfig {
+  header: string;
+  performanceCurve: string | null;
+  parameters: string | null;
+  panel: string | null;
+  sound: string | null;
+  motorNoise: string | null;
+  ats32: string | null;
+  ats64: string | null;
+}
+
+function stripComment(line: string): string {
+  const hashIdx = line.indexOf('#');
+  const semiIdx = line.indexOf(';');
+  let cut = line.length;
+  if (hashIdx !== -1) cut = Math.min(cut, hashIdx);
+  if (semiIdx !== -1) cut = Math.min(cut, semiIdx);
+  return line.slice(0, cut).trim();
+}
+
+export function parseWeightedPaths(value: string): WeightedPath[] {
+  return value
+    .split('|')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .map((part) => {
+      const starIdx = part.lastIndexOf('*');
+      if (starIdx !== -1) {
+        const maybeWeight = Number(part.slice(starIdx + 1).trim());
+        if (Number.isFinite(maybeWeight) && maybeWeight > 0) {
+          return {
+            path: part.slice(0, starIdx).trim(),
+            weight: maybeWeight,
+          };
+        }
+      }
+      return { path: part, weight: 1 };
+    });
+}
+
+export function isScenarioHeader(text: string): boolean {
+  const firstLine = text.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
+  return /^bvets\s+scenario\s+/i.test(firstLine);
+}
+
+export function parseScenarioText(text: string): ParsedScenario {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const header = lines[0]?.trim() ?? '';
+  const result: ParsedScenario = {
+    header,
+    title: '',
+    routeTitle: '',
+    vehicleTitle: '',
+    author: '',
+    comment: '',
+    image: null,
+    routes: [],
+    vehicles: [],
+  };
+
+  for (let i = 1; i < lines.length; i++) {
+    const clean = stripComment(lines[i]!);
+    if (!clean) continue;
+    const eqIdx = clean.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = clean.slice(0, eqIdx).trim().toLowerCase();
+    const val = clean.slice(eqIdx + 1).trim();
+
+    switch (key) {
+      case 'title':
+        result.title = val;
+        break;
+      case 'routetitle':
+        result.routeTitle = val;
+        break;
+      case 'vehicletitle':
+        result.vehicleTitle = val;
+        break;
+      case 'author':
+        result.author = val;
+        break;
+      case 'comment':
+        result.comment = val;
+        break;
+      case 'image':
+        result.image = val || null;
+        break;
+      case 'route':
+        result.routes = parseWeightedPaths(val);
+        break;
+      case 'vehicle':
+        result.vehicles = parseWeightedPaths(val);
+        break;
+      default:
+        break;
+    }
+  }
+
+  return result;
+}
+
+export function parseVehicleConfigText(text: string): ParsedVehicleConfig {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const header = lines[0]?.trim() ?? '';
+  const result: ParsedVehicleConfig = {
+    header,
+    performanceCurve: null,
+    parameters: null,
+    panel: null,
+    sound: null,
+    motorNoise: null,
+    ats32: null,
+    ats64: null,
+  };
+
+  for (let i = 1; i < lines.length; i++) {
+    const clean = stripComment(lines[i]!);
+    if (!clean) continue;
+    const eqIdx = clean.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = clean.slice(0, eqIdx).trim().toLowerCase();
+    const val = clean.slice(eqIdx + 1).trim() || null;
+
+    switch (key) {
+      case 'performancecurve':
+        result.performanceCurve = val;
+        break;
+      case 'parameters':
+        result.parameters = val;
+        break;
+      case 'panel':
+        result.panel = val;
+        break;
+      case 'sound':
+        result.sound = val;
+        break;
+      case 'motornoise':
+        result.motorNoise = val;
+        break;
+      case 'ats32':
+        result.ats32 = val;
+        break;
+      case 'ats64':
+        result.ats64 = val;
+        break;
+      default:
+        break;
+    }
+  }
+
+  return result;
+}

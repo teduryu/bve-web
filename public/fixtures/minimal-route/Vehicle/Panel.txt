@@ -1,0 +1,21 @@
+BveTs Instrument Panel 2.01:utf-8
+[This]
+Resolution = 1024
+Left = 0
+Top = 0
+Right = 1024
+Bottom = 768
+Center = 512, 300
+Origin = 512, 240
+Perspective = 1.0
+
+[Needle]
+Subject = kmph
+Location = 512, 580
+Radius = 80
+InitialAngle = -120
+LastAngle = 120
+Minimum = 0
+Maximum = 120
+NaturalFreq = 18
+DampingRatio = 0.7

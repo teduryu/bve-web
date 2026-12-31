@@ -1,0 +1,25 @@
+{
+  "name": "Minimal Test Line (bve-web synthetic fixture)",
+  "scenarioPath": "Scenario.txt",
+  "files": [
+    "Scenario.txt",
+    "Route/Map.txt",
+    "Route/SubMap.txt",
+    "Route/Structures.csv",
+    "Route/Stations.csv",
+    "Route/Signals.csv",
+    "Route/Sounds.csv",
+    "Route/Structures/rail.x",
+    "Route/Structures/pole.x",
+    "Vehicle/Vehicle.txt",
+    "Vehicle/Parameters.txt",
+    "Vehicle/Performance.txt",
+    "Vehicle/PowerForce.csv",
+    "Vehicle/Panel.txt",
+    "Vehicle/Sound.txt",
+    "Vehicle/MotorNoise.txt",
+    "Vehicle/PowerFreq.csv",
+    "Vehicle/PowerVol.csv",
+    "Vehicle/horn.wav"
+  ]
+}
