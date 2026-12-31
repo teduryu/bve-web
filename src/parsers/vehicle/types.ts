@@ -1,6 +1,10 @@
+import type { BveFileHeader } from '../map/types.ts';
+
 export interface VehicleParameters {
   firstCar: 'M' | 'T';
   loadCompensating: boolean;
+  /** True when defined under `[OneLeverCab]`, false when `[Cab]` */
+  isOneLeverCab: boolean;
   /** Number of power notches (e.g. 4 for P1..P4) */
   powerNotchCount: number;
   /** Number of service brake notches (e.g. 7 for B1..B7; EB is brakeNotchCount + 1) */
@@ -87,6 +91,12 @@ export interface PanelNeedle {
   maximum: number;
   naturalFreq: number;
   dampingRatio: number;
+  /** Clamp needle against `initialAngleDeg`/`lastAngleDeg` stop pins */
+  stopPin: boolean;
+  /** Clamp needle against `initialAngleDeg` backstop */
+  backstop: boolean;
+  /** Optional perspective tilt angle in degrees */
+  tiltDeg: number;
   color: string;
   daytimeImage: string | null;
   nighttimeImage: string | null;
@@ -121,13 +131,27 @@ export interface PanelDigitalGauge {
   layer: number;
 }
 
+export interface PanelTimetable {
+  kind: 'timetable';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  daytimeImage: string | null;
+  nighttimeImage: string | null;
+  transparentColor: string | null;
+  layer: number;
+}
+
 export type PanelElement =
   | PanelPilotLamp
   | PanelNeedle
   | PanelDigitalNumber
-  | PanelDigitalGauge;
+  | PanelDigitalGauge
+  | PanelTimetable;
 
 export interface PanelConfig {
+  header?: BveFileHeader | null;
   base: PanelBaseConfig;
   elements: PanelElement[];
 }
