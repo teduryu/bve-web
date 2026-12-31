@@ -139,4 +139,31 @@ Repeater[Rail0].End();
     const pOwn = alignment.sampleOwnPose(950);
     expect(pSub.y - pOwn.y).toBeCloseTo(0.5, 3);
   });
+
+  it('aligns 25m chord-span structures end-to-end on tight R=+350m curves without lateral stepping', async () => {
+    const vfs = MemoryVfs.fromMap('curve-chord-test', {
+      'Map.txt': [
+        'BveTs Map 2.02:utf-8',
+        '0;',
+        'Curve.Begin(350, 0);',
+        '100;',
+        'Curve.End();',
+      ].join('\n'),
+    });
+
+    const parsed = await parseRouteMapFromVfs(vfs, 'Map.txt');
+    const alignment = new RouteAlignment(parsed, 1.0);
+
+    const span = 25;
+    const p0 = alignment.sampleTrackChordPose('0', 0, span);
+    const pNext = alignment.sampleTrackPose('0', span);
+
+    // Project a 25m straight rail forward along chord yaw from p0
+    const endX = p0.x + span * Math.sin(p0.yaw);
+    const endZ = p0.z + span * Math.cos(p0.yaw);
+    const gap = Math.hypot(endX - pNext.x, endZ - pNext.z);
+
+    // Without chord orientation, R=350m over 25m has a ~0.89m lateral step; with chord, < 0.02m.
+    expect(gap).toBeLessThan(0.02);
+  });
 });

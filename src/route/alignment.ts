@@ -355,6 +355,29 @@ export class RouteAlignment {
     };
   }
 
+  /**
+   * Returns a TrackPose at `distance` oriented along the BVE chord from `distance` to `distance + span`.
+   * Matches BVE 5/6 `Structure.Put(..., span)` and `Repeater.Begin(..., span, interval)` so 25m straight
+   * rail/viaduct segments meet end-to-end without lateral stepping on curves or turnouts.
+   */
+  sampleTrackChordPose(trackKey: string, distance: number, span: number): TrackPose {
+    const p0 = this.sampleTrackPose(trackKey, distance);
+    if (!Number.isFinite(span) || span <= 1e-3) return p0;
+
+    const p1 = this.sampleTrackPose(trackKey, distance + span);
+    const dx = p1.x - p0.x;
+    const dy = p1.y - p0.y;
+    const dz = p1.z - p0.z;
+    const horiz = Math.hypot(dx, dz);
+    if (horiz < 1e-5) return p0;
+
+    return {
+      ...p0,
+      yaw: Math.atan2(dx, dz),
+      pitch: Math.atan2(dy, horiz),
+    };
+  }
+
   getOwnSamples(): readonly TrackPose[] {
     return this.samples;
   }
