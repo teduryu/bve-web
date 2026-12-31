@@ -91,6 +91,20 @@ export async function loadVehicleFromVfs(
           performance.brakeForce = parseForceTableCsv(csv.text);
         }
       }
+      if (idx.powerCurrentPath) {
+        const pcPath = resolveRelativePath(perfPath, idx.powerCurrentPath);
+        if (vfs.has(pcPath)) {
+          const csv = await vfs.readText(pcPath);
+          performance.powerCurrent = parseForceTableCsv(csv.text);
+        }
+      }
+      if (idx.brakeCurrentPath) {
+        const bcPath = resolveRelativePath(perfPath, idx.brakeCurrentPath);
+        if (vfs.has(bcPath)) {
+          const csv = await vfs.readText(bcPath);
+          performance.brakeCurrent = parseForceTableCsv(csv.text);
+        }
+      }
     } else {
       warnings.push(`PerformanceCurve file not found: ${perfPath}`);
     }

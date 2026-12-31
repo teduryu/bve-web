@@ -6,7 +6,7 @@ import {
   parsePanelText,
   parseVehicleParametersText,
 } from '../src/parsers/vehicle/index.ts';
-import { evaluatePanelSubject } from '../src/render/cabPanelRenderer.ts';
+import { evaluatePanelSubject, stepNeedleSpring } from '../src/render/cabPanelRenderer.ts';
 import { TrainPhysicsEngine } from '../src/sim/index.ts';
 import { MemoryVfs } from '../src/vfs/index.ts';
 
@@ -162,6 +162,20 @@ describe('MS2 Vehicle Parsers & Panel', () => {
     expect(evaluatePanelSubject('bc', snap)).toBeGreaterThan(0);
     expect(evaluatePanelSubject('mr', snap)).toBeGreaterThan(600);
   });
+
+  it('keeps high-NaturalFreq needle spring stable and produces underdamped inertial overshoot', () => {
+    // High NaturalFreq=271 (e.g. Tokyu 9000 BC/MR gauges) must stay finite and overshoot target
+    let st = { angleRad: 0, angularVel: 0 };
+    let maxAngle = 0;
+    for (let i = 0; i < 60; i++) {
+      st = stepNeedleSpring(st, 1.0, 271, 0.3, 1 / 60);
+      expect(Number.isFinite(st.angleRad)).toBe(true);
+      expect(Number.isFinite(st.angularVel)).toBe(true);
+      if (st.angleRad > maxAngle) maxAngle = st.angleRad;
+    }
+    expect(maxAngle).toBeGreaterThan(1.15); // Underdamped inertial overshoot past target 1.0
+    expect(st.angleRad).toBeCloseTo(1.0, 2); // Settles cleanly near target
+  });
 });
 
 describe('MS2 TrainPhysicsEngine', () => {
@@ -250,5 +264,35 @@ describe('MS2 TrainPhysicsEngine', () => {
     engine.applyEmergencyBrake();
     expect(engine.getTelemetry().powerNotch).toBe(0);
     expect(engine.getTelemetry().isEmergencyBrake).toBe(true);
+  });
+
+  it('applies LeverDelay, negative regenerative current above RegenerationLimit, and door close timer', () => {
+    const engine = new TrainPhysicsEngine();
+    engine.reset(0, false);
+
+    // Door close timer: opening is instant, closing transitions via doorsClosing -> doorsClosed
+    engine.toggleDoors();
+    expect(engine.getTelemetry().doorsClosed).toBe(false);
+    engine.toggleDoors();
+    expect(engine.getTelemetry().doorsClosing).toBe(true);
+    expect(engine.getTelemetry().doorsClosed).toBe(false);
+    for (let i = 0; i < 60; i++) engine.step(0.05, 0, 0); // 3.0s > default 2.5s
+    expect(engine.getTelemetry().doorsClosed).toBe(true);
+    expect(engine.getTelemetry().doorsClosing).toBe(false);
+
+    // Accelerate to > 30 km/h
+    engine.setPowerNotch(4);
+    for (let i = 0; i < 300; i++) engine.step(0.05, 0, 0);
+    expect(engine.getTelemetry().currentA).toBeGreaterThan(50);
+
+    // Service brake at speed > regenerationLimitKmh produces negative regenerative current
+    engine.setBrakeNotch(5);
+    for (let i = 0; i < 12; i++) engine.step(0.05, 0, 0); // 0.6s > brakeLeverDelay
+    expect(engine.getTelemetry().currentA).toBeLessThan(-30);
+
+    // Once decelerated to stop (below regenerationLimitKmh), regenerative current cuts out to 0
+    for (let i = 0; i < 600; i++) engine.step(0.05, 0, 0);
+    expect(engine.getTelemetry().speedMs).toBe(0);
+    expect(engine.getTelemetry().currentA).toBe(0);
   });
 });

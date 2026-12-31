@@ -8,9 +8,70 @@ import type {
 import type { TrainTelemetrySnapshot } from '../sim/index.ts';
 import { getExtension, type VirtualFileSystem } from '../vfs/index.ts';
 
-interface NeedleSpringState {
+export interface NeedleSpringState {
   angleRad: number;
   angularVel: number;
+}
+
+/**
+ * Unconditionally stable analytical closed-form 2nd-order damped harmonic oscillator step.
+ * Prevents explicit-Euler divergence on high-`NaturalFreq` BVE gauges (e.g. BC/MR `NaturalFreq = 271`)
+ * while preserving authentic underdamped inertial overshoot.
+ */
+export function stepNeedleSpring(
+  state: NeedleSpringState,
+  targetRad: number,
+  naturalFreq: number,
+  dampingRatio: number,
+  dt: number,
+): NeedleSpringState {
+  const safeDt = Math.min(0.05, Math.max(0, dt));
+  if (safeDt <= 0) return state;
+
+  // Cap effective wn to 28 rad/s (~4.5 Hz) so 60fps rendering resolves inertial wobble cleanly
+  const wn = Math.min(28, Math.max(0.5, Number.isFinite(naturalFreq) ? naturalFreq : 12));
+  const zeta = Math.min(2.0, Math.max(0.08, Number.isFinite(dampingRatio) ? dampingRatio : 0.5));
+
+  const x0 = Number.isFinite(state.angleRad) ? state.angleRad - targetRad : 0;
+  const v0 = Number.isFinite(state.angularVel) ? state.angularVel : 0;
+
+  let x: number;
+  let v: number;
+
+  if (zeta < 0.999) {
+    // Underdamped: produces authentic inertial overshoot & oscillation
+    const wd = wn * Math.sqrt(1 - zeta * zeta);
+    const decay = Math.exp(-zeta * wn * safeDt);
+    const cos = Math.cos(wd * safeDt);
+    const sin = Math.sin(wd * safeDt);
+    const A = x0;
+    const B = (v0 + zeta * wn * x0) / wd;
+    x = decay * (A * cos + B * sin);
+    v = decay * ((-zeta * wn * A + wd * B) * cos + (-zeta * wn * B - wd * A) * sin);
+  } else if (zeta > 1.001) {
+    // Overdamped
+    const root = Math.sqrt(zeta * zeta - 1);
+    const r1 = -wn * (zeta - root);
+    const r2 = -wn * (zeta + root);
+    const c1 = (v0 - r2 * x0) / (r1 - r2);
+    const c2 = x0 - c1;
+    const e1 = Math.exp(r1 * safeDt);
+    const e2 = Math.exp(r2 * safeDt);
+    x = c1 * e1 + c2 * e2;
+    v = c1 * r1 * e1 + c2 * r2 * e2;
+  } else {
+    // Critically damped
+    const decay = Math.exp(-wn * safeDt);
+    const c1 = x0;
+    const c2 = v0 + wn * x0;
+    x = decay * (c1 + c2 * safeDt);
+    v = decay * (c2 - wn * (c1 + c2 * safeDt));
+  }
+
+  return {
+    angleRad: targetRad + x,
+    angularVel: v,
+  };
 }
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -278,17 +339,9 @@ export class CabPanelRenderer {
     const targetDeg = el.initialAngleDeg + (el.lastAngleDeg - el.initialAngleDeg) * norm;
     const targetRad = (targetDeg * Math.PI) / 180;
 
-    // 2nd-order spring-damper needle physics
-    const st = this.needleStates.get(el) ?? { angleRad: targetRad, angularVel: 0 };
-    const subSteps = 2;
-    const subDt = dt / subSteps;
-    const wn = el.naturalFreq;
-    const zeta = el.dampingRatio;
-    for (let i = 0; i < subSteps; i++) {
-      const acc = -2 * zeta * wn * st.angularVel - wn * wn * (st.angleRad - targetRad);
-      st.angularVel += acc * subDt;
-      st.angleRad += st.angularVel * subDt;
-    }
+    // 2nd-order analytical spring-damper needle physics
+    const prev = this.needleStates.get(el) ?? { angleRad: targetRad, angularVel: 0 };
+    const st = stepNeedleSpring(prev, targetRad, el.naturalFreq, el.dampingRatio, dt);
     this.needleStates.set(el, st);
 
     const img = this.getImage(el.daytimeImage, el.transparentColor);

@@ -24,11 +24,12 @@ export interface TrainTelemetrySnapshot {
   brakeNotch: number;
   isEmergencyBrake: boolean;
   doorsClosed: boolean;
+  doorsClosing: boolean;
   /** Brake cylinder pressure (kPa) */
   bcKpa: number;
   /** Main reservoir pressure (kPa) */
   mrKpa: number;
-  /** Estimated motor current (A) */
+  /** Signed motor current (A): positive = powering, negative = regenerative braking */
   currentA: number;
   /** Human-readable notch label (e.g. "P4", "N", "B3", "EB") */
   notchLabel: string;
@@ -53,6 +54,9 @@ export class TrainPhysicsEngine {
   private powerNotch = 0;
   private brakeNotch = 4; // Start with B4 applied at station (authentic BVE default)
   private doorsClosed = true;
+  private doorCloseRemainingSec = 0;
+  private powerDelayRemainingSec = 0;
+  private brakeDelayRemainingSec = 0;
   private bcPressurePa = 0;
   private mrPressurePa = 780000;
   private compressorRunning = false;
@@ -83,6 +87,10 @@ export class TrainPhysicsEngine {
     this.accelMs2 = 0;
     this.powerNotch = 0;
     this.brakeNotch = applyHoldingBrake ? Math.min(4, this.params.brakeNotchCount) : 0;
+    this.doorsClosed = true;
+    this.doorCloseRemainingSec = 0;
+    this.powerDelayRemainingSec = 0;
+    this.brakeDelayRemainingSec = 0;
     this.bcPressurePa = this.getTargetBcPressurePa();
     this.currentA = 0;
   }
@@ -95,14 +103,21 @@ export class TrainPhysicsEngine {
 
   setPowerNotch(notch: number): void {
     const clamped = Math.max(0, Math.min(this.params.powerNotchCount, Math.trunc(notch)));
+    if (this.powerNotch === 0 && clamped > 0) {
+      this.powerDelayRemainingSec = this.params.powerLeverDelaySec;
+    }
     this.powerNotch = clamped;
     if (clamped > 0) {
+      if (this.brakeNotch > 0) this.brakeDelayRemainingSec = this.params.brakeLeverDelaySec;
       this.brakeNotch = 0;
     }
   }
 
   setBrakeNotch(notch: number): void {
     const clamped = Math.max(0, Math.min(this.emergencyBrakeNotch, Math.trunc(notch)));
+    if (clamped !== this.brakeNotch) {
+      this.brakeDelayRemainingSec = clamped >= this.emergencyBrakeNotch ? 0 : this.params.brakeLeverDelaySec;
+    }
     this.brakeNotch = clamped;
     if (clamped > 0) {
       this.powerNotch = 0;
@@ -113,15 +128,15 @@ export class TrainPhysicsEngine {
   stepMasterController(delta: 1 | -1): void {
     if (delta > 0) {
       if (this.brakeNotch > 0) {
-        this.brakeNotch -= 1;
+        this.setBrakeNotch(this.brakeNotch - 1);
       } else if (this.powerNotch < this.params.powerNotchCount) {
-        this.powerNotch += 1;
+        this.setPowerNotch(this.powerNotch + 1);
       }
     } else {
       if (this.powerNotch > 0) {
-        this.powerNotch -= 1;
+        this.setPowerNotch(this.powerNotch - 1);
       } else if (this.brakeNotch < this.emergencyBrakeNotch) {
-        this.brakeNotch += 1;
+        this.setBrakeNotch(this.brakeNotch + 1);
       }
     }
   }
@@ -133,7 +148,17 @@ export class TrainPhysicsEngine {
 
   toggleDoors(): void {
     if (Math.abs(this.speedMs) > 0.2 && this.doorsClosed) return;
-    this.doorsClosed = !this.doorsClosed;
+    if (this.doorsClosed) {
+      this.doorsClosed = false;
+      this.doorCloseRemainingSec = 0;
+    } else if (this.doorCloseRemainingSec > 0) {
+      // Cancel closing and reopen
+      this.doorCloseRemainingSec = 0;
+    } else if (this.params.doorCloseTimeSec > 0.05) {
+      this.doorCloseRemainingSec = this.params.doorCloseTimeSec;
+    } else {
+      this.doorsClosed = true;
+    }
   }
 
   private getTargetBcPressurePa(): number {
@@ -149,16 +174,31 @@ export class TrainPhysicsEngine {
     const safeDt = Math.min(0.05, Math.max(0, dt));
     if (safeDt <= 0) return this.getTelemetry();
 
-    // 1. Update pneumatic BC & MR pressure
+    // 0. Update door close timer and lever delays
+    if (this.doorCloseRemainingSec > 0) {
+      this.doorCloseRemainingSec = Math.max(0, this.doorCloseRemainingSec - safeDt);
+      if (this.doorCloseRemainingSec === 0) {
+        this.doorsClosed = true;
+      }
+    }
+    if (this.powerDelayRemainingSec > 0) {
+      this.powerDelayRemainingSec = Math.max(0, this.powerDelayRemainingSec - safeDt);
+    }
+    if (this.brakeDelayRemainingSec > 0) {
+      this.brakeDelayRemainingSec = Math.max(0, this.brakeDelayRemainingSec - safeDt);
+    }
+
+    // 1. Update pneumatic BC & MR pressure (after ECB lever delay)
     const targetBc = this.getTargetBcPressurePa();
     const prevBc = this.bcPressurePa;
-    const bcDiff = targetBc - this.bcPressurePa;
-    const bcRate = bcDiff >= 0 ? 450000 : 340000; // Pa/s
-    const maxStep = bcRate * safeDt;
-    if (Math.abs(bcDiff) <= maxStep) {
-      this.bcPressurePa = targetBc;
-    } else {
-      this.bcPressurePa += Math.sign(bcDiff) * maxStep;
+    if (this.brakeDelayRemainingSec <= 0) {
+      const bcDiff = targetBc - this.bcPressurePa;
+      const bcTau = bcDiff >= 0 ? 0.12 : 0.16; // Pneumatic cylinder response time constant (s)
+      if (Math.abs(bcDiff) <= 250) {
+        this.bcPressurePa = targetBc;
+      } else {
+        this.bcPressurePa += bcDiff * (1 - Math.exp(-safeDt / bcTau));
+      }
     }
 
     // Air consumption when BC increases
@@ -182,19 +222,41 @@ export class TrainPhysicsEngine {
     const effMassKg = massKg * ROTARY_INERTIA_FACTOR;
     const speedKmhAbs = Math.abs(this.speedMs) * 3.6;
 
-    // Traction force
+    // Traction force & signed motor current (+A powering, -A regenerative braking)
     let tractionN = 0;
+    let targetCurrentA = 0;
     const powerAllowed =
       this.reverser !== 0 &&
       this.doorsClosed &&
       this.powerNotch > 0 &&
+      this.powerDelayRemainingSec <= 0 &&
       !(this.params.brakePriority && this.brakeNotch > 0);
 
     if (powerAllowed) {
       const perMotorN = sampleForceCurve(this.performance.powerForce, speedKmhAbs, this.powerNotch);
       tractionN = perMotorN * this.params.motorcarCount * this.reverser;
+      if (this.performance.powerCurrent.length > 0) {
+        targetCurrentA = sampleForceCurve(this.performance.powerCurrent, speedKmhAbs, this.powerNotch);
+      } else {
+        targetCurrentA = Math.min(400, Math.abs(tractionN) / 480);
+      }
+    } else if (
+      this.brakeNotch > 0 &&
+      this.brakeNotch < this.emergencyBrakeNotch &&
+      this.brakeDelayRemainingSec <= 0 &&
+      speedKmhAbs > this.params.regenerationLimitKmh
+    ) {
+      const brakeFrac = Math.min(1, this.brakeNotch / Math.max(1, this.params.brakeNotchCount));
+      const baseRegenA =
+        this.performance.brakeCurrent.length > 0
+          ? sampleForceCurve(this.performance.brakeCurrent, speedKmhAbs, 1)
+          : 220;
+      targetCurrentA = -baseRegenA * brakeFrac;
     }
-    this.currentA = Math.abs(tractionN) > 0 ? Math.min(600, Math.abs(tractionN) / 380) : 0;
+
+    const currTau = 0.16;
+    this.currentA += (targetCurrentA - this.currentA) * (1 - Math.exp(-safeDt / currTau));
+    if (Math.abs(this.currentA) < 0.5 && targetCurrentA === 0) this.currentA = 0;
 
     // Gravity force along track gradient (positive gradient = uphill = resists forward motion)
     const sinTheta = gradientPermille / Math.sqrt(1e6 + gradientPermille * gradientPermille);
@@ -268,6 +330,7 @@ export class TrainPhysicsEngine {
       brakeNotch: this.brakeNotch,
       isEmergencyBrake,
       doorsClosed: this.doorsClosed,
+      doorsClosing: this.doorCloseRemainingSec > 0,
       bcKpa: this.bcPressurePa / 1000,
       mrKpa: this.mrPressurePa / 1000,
       currentA: this.currentA,

@@ -286,8 +286,8 @@ export class TrainAudioEngine {
     const mn = this.motorNoise;
     if (!snd || !mn || snd.motor.size === 0) return;
 
-    const isPowering = t.powerNotch > 0 && t.doorsClosed && t.reverser !== 0;
-    const isRegenBraking = !isPowering && t.brakeNotch > 0 && !t.isEmergencyBrake && speedKmh > 1.5;
+    const isPowering = t.currentA > 2.0;
+    const isRegenBraking = t.currentA < -2.0;
 
     const volTable = isPowering
       ? mn.powerVolume
@@ -301,9 +301,9 @@ export class TrainAudioEngine {
         : null;
 
     const intensity = isPowering
-      ? Math.min(1, 0.45 + 0.55 * (t.currentA / 320))
+      ? Math.min(1, Math.abs(t.currentA) / 140)
       : isRegenBraking
-        ? Math.min(0.85, 0.3 + 0.55 * (t.brakeNotch / 7))
+        ? Math.min(0.9, Math.abs(t.currentA) / 100)
         : 0;
 
     for (const [chIdx, wavPath] of snd.motor) {

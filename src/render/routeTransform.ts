@@ -37,9 +37,10 @@ export function trackPoseToThreeMatrix(
 
   // Apply cant roll around forward axis (-back)
   if (Math.abs(useRoll) > 1e-6) {
+    // Positive cant on a right curve (R > 0) banks clockwise looking forward (+useRoll around forward axis)
     const rollQuat = new THREE.Quaternion().setFromAxisAngle(
       new THREE.Vector3(fx, fy, fz).normalize(),
-      -useRoll,
+      useRoll,
     );
     right.applyQuaternion(rollQuat);
     up.applyQuaternion(rollQuat);
