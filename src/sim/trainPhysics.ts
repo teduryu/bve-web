@@ -244,14 +244,17 @@ export class TrainPhysicsEngine {
       this.brakeNotch > 0 &&
       this.brakeNotch < this.emergencyBrakeNotch &&
       this.brakeDelayRemainingSec <= 0 &&
-      speedKmhAbs > this.params.regenerationLimitKmh
+      speedKmhAbs > 0.15
     ) {
       const brakeFrac = Math.min(1, this.brakeNotch / Math.max(1, this.params.brakeNotchCount));
-      const baseRegenA =
-        this.performance.brakeCurrent.length > 0
-          ? sampleForceCurve(this.performance.brakeCurrent, speedKmhAbs, 1)
-          : 220;
-      targetCurrentA = -baseRegenA * brakeFrac;
+      if (this.performance.brakeCurrent.length > 0) {
+        // BVE 5/6 Brake/Current.csv already defines the low-speed taper down to 0 km/h
+        // so low-speed BrakeVol.csv channels (e.g. Ch 1 / Ch 0 at 6->0 km/h) sing smoothly to a stop.
+        const baseRegenA = sampleForceCurve(this.performance.brakeCurrent, speedKmhAbs, 1);
+        targetCurrentA = -baseRegenA * brakeFrac;
+      } else if (speedKmhAbs > this.params.regenerationLimitKmh) {
+        targetCurrentA = -220 * brakeFrac;
+      }
     }
 
     const currTau = 0.16;

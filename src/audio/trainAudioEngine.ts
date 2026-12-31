@@ -14,6 +14,7 @@ interface LoopingVoice {
   source: AudioBufferSourceNode;
   gain: GainNode;
   path: string;
+  lastTargetVol?: number;
 }
 
 interface ActiveSound3DVoice {
@@ -107,7 +108,9 @@ export class TrainAudioEngine {
     }
 
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void this.ctx.resume().then(() => this.preloadMotorVoices());
+    } else {
+      this.preloadMotorVoices();
     }
   }
 
@@ -147,6 +150,18 @@ export class TrainAudioEngine {
     this.prevDoorsClosed = null;
     this.prevMrKpa = null;
     this.compressorWasRunning = false;
+    if (this.ctx && this.ctx.state === 'running') {
+      this.preloadMotorVoices();
+    }
+  }
+
+  private preloadMotorVoices(): void {
+    if (!this.vehicleSound || !this.ctx || !this.masterGain || !this.vfs) return;
+    for (const [chIdx, wavPath] of this.vehicleSound.motor) {
+      if (!this.motorVoices.has(chIdx) && !this.loadingMotorChannels.has(chIdx)) {
+        void this.ensureMotorVoice(chIdx, wavPath);
+      }
+    }
   }
 
   playHorn(kind: 'primary' | 'secondary' = 'primary'): void {
@@ -301,9 +316,9 @@ export class TrainAudioEngine {
         : null;
 
     const intensity = isPowering
-      ? Math.min(1, Math.abs(t.currentA) / 140)
+      ? Math.min(1, 0.3 + 0.7 * Math.min(1, Math.abs(t.currentA) / 120))
       : isRegenBraking
-        ? Math.min(0.9, Math.abs(t.currentA) / 100)
+        ? Math.min(0.95, 0.35 + 0.65 * Math.min(1, Math.abs(t.currentA) / 70))
         : 0;
 
     for (const [chIdx, wavPath] of snd.motor) {
@@ -327,8 +342,16 @@ export class TrainAudioEngine {
         : 1;
       const pitch = Math.max(0.05, Math.min(8, rawPitch > 0.02 ? rawPitch : 0.05));
 
-      voice.gain.gain.setTargetAtTime(targetVol, now, 0.03);
-      voice.source.playbackRate.setTargetAtTime(pitch, now, 0.03);
+      // Snap playbackRate immediately when fading in from silence to avoid pitch-glide chirps
+      const wasSilent = (voice.lastTargetVol ?? 0) < 0.002;
+      if (wasSilent && targetVol >= 0.002) {
+        voice.source.playbackRate.cancelScheduledValues(now);
+        voice.source.playbackRate.setValueAtTime(pitch, now);
+      } else {
+        voice.source.playbackRate.setTargetAtTime(pitch, now, 0.02);
+      }
+      voice.gain.gain.setTargetAtTime(targetVol, now, 0.025);
+      voice.lastTargetVol = targetVol;
     }
   }
 
