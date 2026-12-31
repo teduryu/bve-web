@@ -14,8 +14,8 @@ Tracks supported specifications and intentionally deferred features so scope sta
 | **3D Model** | DirectX `.x` (`bin`, `tzip`, `bzip`) | MS4 | Deferred | Real-world audit showed 98.1% `txt`, 1.9% `bin`, 0% `tzip`/`bzip` |
 | **Texture** | `.png`, `.bmp`, `.jpg`, `.gif`, `.webp` | MS0 | Implemented (PR #2) | VFS-backed loader (`flipY = false`, sRGB); color-key cab transparency in MS2 |
 | **Texture** | `.dds` (DXT1/DXT3/DXT5) | MS0 | Implemented (PR #2) | Promoted from MS4 after real-world audit showed ~43% `.dds` share; uses Three.js `DDSLoader` |
-| **Map** | `BveTs Map 2.02` + BVE5 legacy syntax (`Legacy.Curve`, `Legacy.Pitch`, `Repeater.Begin0`, `Structure.Put0`) | MS1 | Planned | Next milestone after MS0 completion |
-| **Map** | `Structure.PutBetween` vertex deformation | MS4 | Deferred | Placeholder/skip until MS4 |
+| **Map** | `BveTs Map 2.02` + BVE5 legacy syntax (`Curve`, `Gradient`, `Legacy.Curve`, `Legacy.Pitch`, `Track.Position`, `Structure.Put`/`Put0`, `Repeater.Begin`/`Begin0`/`End`) | MS1 | Implemented (PR #3) | Recursive `include`, `$variables`/math expr, RK2 alignment, sliding-window 3D Route Viewer with station jump & flythrough |
+| **Map** | `Structure.PutBetween` vertex deformation | MS4 | Deferred | Counted & skipped cleanly until MS4 |
 | **Vehicle** | `Vehicle 0.03 / 2.00`, `Parameters 2.01`, `Performance Table 2.01` | MS2 | Planned | |
 | **Cab** | `Instrument Panel 2.01` (`Needle`, `PilotLamp`, `DigitalGauge`, `DigitalNumber`) | MS2 | Planned | Includes 5.8/6.0 `Tilt` & spring physics |
 | **Audio** | `MotorNoise`, `Vehicle Sound 3.01`, `Sound3D` | MS3 | Planned | LRU lazy decode mandatory (real-world folders exceed multi-GB PCM) |

@@ -5,9 +5,10 @@ import {
   type AuditReport,
   type ReadinessTier,
 } from './audit/index.ts';
-import { XPreviewViewport } from './render/index.ts';
+import { parseRouteMapFromVfs } from './parsers/map/index.ts';
+import { RouteViewer3D, XPreviewViewport, type RouteHudState } from './render/index.ts';
 import { loadBuiltInDemoVfs } from './ui/demoLoader.ts';
-import { MemoryVfs, type VirtualFileSystem } from './vfs/index.ts';
+import { MemoryVfs, resolveRelativePath, type VirtualFileSystem } from './vfs/index.ts';
 
 const btnDirPicker = document.getElementById('btn-dir-picker') as HTMLButtonElement;
 const inputWebkitDir = document.getElementById('input-webkitdir') as HTMLInputElement;
@@ -17,8 +18,25 @@ const statusLine = document.getElementById('status-line') as HTMLParagraphElemen
 const scenarioBar = document.getElementById('scenario-bar') as HTMLElement;
 const scenarioSelect = document.getElementById('scenario-select') as HTMLSelectElement;
 const btnExportJson = document.getElementById('btn-export-json') as HTMLButtonElement;
-const reportRoot = document.getElementById('report-root') as HTMLElement;
 
+const modeTabs = document.getElementById('mode-tabs') as HTMLElement;
+const tabRoute = document.getElementById('tab-route') as HTMLButtonElement;
+const tabAudit = document.getElementById('tab-audit') as HTMLButtonElement;
+const routePanel = document.getElementById('route-panel') as HTMLElement;
+const auditTabPane = document.getElementById('audit-tab-pane') as HTMLElement;
+
+const btnRoutePlay = document.getElementById('btn-route-play') as HTMLButtonElement;
+const routeSpeedSlider = document.getElementById('route-speed-slider') as HTMLInputElement;
+const routeSpeedLabel = document.getElementById('route-speed-label') as HTMLElement;
+const routeDrawDist = document.getElementById('route-draw-dist') as HTMLSelectElement;
+const btnRouteResetView = document.getElementById('btn-route-reset-view') as HTMLButtonElement;
+const routeDistSlider = document.getElementById('route-dist-slider') as HTMLInputElement;
+const routeStationSelect = document.getElementById('route-station-select') as HTMLSelectElement;
+const routeViewportEl = document.getElementById('route-viewport') as HTMLElement;
+const routeHudEl = document.getElementById('route-hud') as HTMLElement;
+const routeSummaryEl = document.getElementById('route-summary') as HTMLElement;
+
+const reportRoot = document.getElementById('report-root') as HTMLElement;
 const viewerPanel = document.getElementById('viewer-panel') as HTMLElement;
 const xFilterInput = document.getElementById('x-filter-input') as HTMLInputElement;
 const xModelSelect = document.getElementById('x-model-select') as HTMLSelectElement;
@@ -34,7 +52,10 @@ let currentVfs: VirtualFileSystem | null = null;
 let currentReport: AuditReport | null = null;
 let allTextXPaths: string[] = [];
 let previewViewport: XPreviewViewport | null = null;
+let routeViewer: RouteViewer3D | null = null;
+let activeTab: 'route' | 'audit' = 'route';
 let isAuditing = false;
+let isScrubbing = false;
 
 const TIER_LABELS: Record<ReadinessTier, string> = {
   ready_for_ms1: 'MS1 着手可能（テキスト .x / DLL 依存なし）',
@@ -69,6 +90,44 @@ function setAuditControlsDisabled(disabled: boolean): void {
   btnDemo.disabled = disabled;
 }
 
+function setActiveTab(tab: 'route' | 'audit'): void {
+  activeTab = tab;
+  tabRoute.classList.toggle('active', tab === 'route');
+  tabRoute.setAttribute('aria-selected', String(tab === 'route'));
+  tabAudit.classList.toggle('active', tab === 'audit');
+  tabAudit.setAttribute('aria-selected', String(tab === 'audit'));
+
+  routePanel.classList.toggle('hidden', tab !== 'route');
+  auditTabPane.classList.toggle('hidden', tab !== 'audit');
+
+  if (tab === 'audit' && allTextXPaths.length > 0 && !previewViewport && xModelSelect.value) {
+    void previewSelectedModel(xModelSelect.value);
+  }
+}
+
+function updateRouteHud(hud: RouteHudState): void {
+  const curveStr = hud.curveRadius === 0 ? '直線' : `R=${hud.curveRadius > 0 ? '+' : ''}${hud.curveRadius}m`;
+  const gradStr = `${hud.gradientPermille >= 0 ? '+' : ''}${hud.gradientPermille.toFixed(1)}‰`;
+  routeHudEl.innerHTML =
+    `距離程: <strong>${hud.distance.toFixed(1)} m</strong> / ${hud.maxDistance.toFixed(0)} m<br>` +
+    `線形: ${curveStr} | 勾配: ${gradStr} | カント: ${hud.cantMm} mm<br>` +
+    `表示中ストラクチャ: ${hud.visibleInstances.toLocaleString()} (読込済モデル: ${hud.cachedModels}, スキップ: ${hud.failedModels})`;
+
+  if (!isScrubbing) {
+    routeDistSlider.value = String(Math.round(hud.distance));
+  }
+  btnRoutePlay.textContent = hud.playing ? '⏸ 一時停止' : '▶ 走行再生';
+}
+
+function ensureRouteViewer(): RouteViewer3D {
+  if (!routeViewer) {
+    routeViewer = new RouteViewer3D(routeViewportEl, updateRouteHud);
+    routeViewer.setSpeedKmh(Number(routeSpeedSlider.value));
+    routeViewer.setDrawDistance(Number(routeDrawDist.value));
+  }
+  return routeViewer;
+}
+
 function ensureViewport(): XPreviewViewport {
   if (!previewViewport) {
     previewViewport = new XPreviewViewport(xViewportEl);
@@ -76,6 +135,51 @@ function ensureViewport(): XPreviewViewport {
     previewViewport.setDoubleSide(chkDoubleSide.checked);
   }
   return previewViewport;
+}
+
+async function loadSelectedRouteInto3D(vfs: VirtualFileSystem, report: AuditReport): Promise<void> {
+  const scenarioPath = report.selectedScenarioPath;
+  const firstRoute = report.scenario?.routes[0]?.path;
+  if (!scenarioPath || !firstRoute) {
+    routeHudEl.textContent = 'このシナリオには有効な Route 指定がありません。';
+    return;
+  }
+
+  const mapPath = resolveRelativePath(scenarioPath, firstRoute);
+  routeHudEl.textContent = `Map を解析中: ${mapPath} ...`;
+  try {
+    const parsedMap = await parseRouteMapFromVfs(vfs, mapPath);
+    const viewer = ensureRouteViewer();
+    const stats = viewer.loadRoute(vfs, parsedMap);
+
+    routeDistSlider.min = String(Math.floor(stats.minDistance));
+    routeDistSlider.max = String(Math.ceil(stats.maxDistance));
+    routeDistSlider.value = String(Math.max(0, Math.floor(stats.minDistance)));
+
+    if (stats.stationStops.length > 0) {
+      routeStationSelect.innerHTML =
+        '<option value="">駅ジャンプ…</option>' +
+        stats.stationStops
+          .map(
+            (st) =>
+              `<option value="${st.distance}">${escapeHtml(st.name)} (${st.distance.toFixed(0)}m)</option>`,
+          )
+          .join('');
+      routeStationSelect.disabled = false;
+    } else {
+      routeStationSelect.innerHTML = '<option value="">駅データなし</option>';
+      routeStationSelect.disabled = true;
+    }
+
+    const skippedNote =
+      stats.skippedPutBetweenCount > 0
+        ? ` | PutBetween スキップ: ${stats.skippedPutBetweenCount} 件 (MS4予定)`
+        : '';
+    routeSummaryEl.textContent =
+      `距離程 ${stats.minDistance.toFixed(0)}m〜${stats.maxDistance.toFixed(0)}m | 登録ストラクチャ ${stats.structureDefinitions.toLocaleString()} 種 | 配置総数 ${stats.totalPlacements.toLocaleString()}（Put: ${stats.explicitPlacements.toLocaleString()} / Repeater: ${stats.repeaterInstances.toLocaleString()}）${skippedNote} — ドラッグで視点回転・ダブルクリックで正面`;
+  } catch (err) {
+    routeHudEl.textContent = `路線読み込みエラー: ${(err as Error).message}`;
+  }
 }
 
 function populateModelSelect(query: string, preferredPath?: string | null): void {
@@ -276,6 +380,8 @@ async function runAudit(vfs: VirtualFileSystem, scenarioPath?: string): Promise<
       scenarioBar.classList.add('hidden');
     }
 
+    modeTabs.classList.remove('hidden');
+    setActiveTab(activeTab);
     renderReport(report);
 
     if (isNewVfs) {
@@ -284,20 +390,64 @@ async function runAudit(vfs: VirtualFileSystem, scenarioPath?: string): Promise<
       if (allTextXPaths.length > 0) {
         viewerPanel.classList.remove('hidden');
         populateModelSelect('', allTextXPaths[0]);
-        await previewSelectedModel(allTextXPaths[0]!);
+        if (activeTab === 'audit') {
+          await previewSelectedModel(allTextXPaths[0]!);
+        }
       } else {
         viewerPanel.classList.add('hidden');
         previewViewport?.clearModel();
       }
     }
 
+    await loadSelectedRouteInto3D(vfs, report);
+
     setStatus(
-      `解析完了: ${report.selectedScenarioPath ?? 'シナリオ未検出'}（警告 ${report.warnings.length} 件）`,
+      `読み込み完了: ${report.selectedScenarioPath ?? 'シナリオ未検出'}（警告 ${report.warnings.length} 件）`,
     );
   } finally {
     setAuditControlsDisabled(false);
   }
 }
+
+tabRoute.addEventListener('click', () => setActiveTab('route'));
+tabAudit.addEventListener('click', () => setActiveTab('audit'));
+
+btnRoutePlay.addEventListener('click', () => {
+  if (!routeViewer) return;
+  const isCurrentlyPlaying = btnRoutePlay.textContent?.includes('一時停止');
+  routeViewer.setPlaying(!isCurrentlyPlaying);
+});
+
+routeSpeedSlider.addEventListener('input', () => {
+  const spd = Number(routeSpeedSlider.value);
+  routeSpeedLabel.textContent = `${spd} km/h`;
+  routeViewer?.setSpeedKmh(spd);
+});
+
+routeDrawDist.addEventListener('change', () => {
+  routeViewer?.setDrawDistance(Number(routeDrawDist.value));
+});
+
+btnRouteResetView.addEventListener('click', () => {
+  routeViewer?.resetViewOffset();
+});
+
+routeDistSlider.addEventListener('pointerdown', () => {
+  isScrubbing = true;
+});
+routeDistSlider.addEventListener('pointerup', () => {
+  isScrubbing = false;
+});
+routeDistSlider.addEventListener('input', () => {
+  routeViewer?.setDistance(Number(routeDistSlider.value));
+});
+
+routeStationSelect.addEventListener('change', () => {
+  if (routeStationSelect.value !== '') {
+    routeViewer?.setDistance(Number(routeStationSelect.value));
+    routeStationSelect.value = '';
+  }
+});
 
 btnDirPicker.addEventListener('click', async () => {
   const picker = (window as Window & { showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle> })
