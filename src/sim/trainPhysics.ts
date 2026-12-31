@@ -153,12 +153,11 @@ export class TrainPhysicsEngine {
     const targetBc = this.getTargetBcPressurePa();
     const prevBc = this.bcPressurePa;
     const bcDiff = targetBc - this.bcPressurePa;
-    const bcRate = bcDiff >= 0 ? 450000 : 340000; // Pa/s
-    const maxStep = bcRate * safeDt;
-    if (Math.abs(bcDiff) <= maxStep) {
+    const bcTau = bcDiff >= 0 ? 0.12 : 0.16; // Pneumatic cylinder response time constant (s)
+    if (Math.abs(bcDiff) <= 250) {
       this.bcPressurePa = targetBc;
     } else {
-      this.bcPressurePa += Math.sign(bcDiff) * maxStep;
+      this.bcPressurePa += bcDiff * (1 - Math.exp(-safeDt / bcTau));
     }
 
     // Air consumption when BC increases

@@ -211,6 +211,16 @@ export function sampleMotorNoiseChannel(
   }
   const last = points[points.length - 1]!;
   if (v >= last.speedKmh) {
+    // BVE 5/6 MotorNoise Frequency tables extrapolate linearly past the last defined speed
+    // (e.g. (0, 0) -> (12.1, 1.0) continues rising at v / 12.1 above 12.1 km/h).
+    if (mode === 'frequency' && points.length >= 2) {
+      const prev = points[points.length - 2]!;
+      const ds = last.speedKmh - prev.speedKmh;
+      if (ds > 1e-6) {
+        const slope = (last.value - prev.value) / ds;
+        return Math.max(0, last.value + slope * (v - last.speedKmh));
+      }
+    }
     return last.value;
   }
 

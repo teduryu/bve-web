@@ -6,7 +6,7 @@ import {
   parsePanelText,
   parseVehicleParametersText,
 } from '../src/parsers/vehicle/index.ts';
-import { evaluatePanelSubject } from '../src/render/cabPanelRenderer.ts';
+import { evaluatePanelSubject, stepNeedleSpring } from '../src/render/cabPanelRenderer.ts';
 import { TrainPhysicsEngine } from '../src/sim/index.ts';
 import { MemoryVfs } from '../src/vfs/index.ts';
 
@@ -161,6 +161,20 @@ describe('MS2 Vehicle Parsers & Panel', () => {
     expect(evaluatePanelSubject('kmph', snap)).toBe(0);
     expect(evaluatePanelSubject('bc', snap)).toBeGreaterThan(0);
     expect(evaluatePanelSubject('mr', snap)).toBeGreaterThan(600);
+  });
+
+  it('keeps high-NaturalFreq needle spring stable and produces underdamped inertial overshoot', () => {
+    // High NaturalFreq=271 (e.g. Tokyu 9000 BC/MR gauges) must stay finite and overshoot target
+    let st = { angleRad: 0, angularVel: 0 };
+    let maxAngle = 0;
+    for (let i = 0; i < 60; i++) {
+      st = stepNeedleSpring(st, 1.0, 271, 0.3, 1 / 60);
+      expect(Number.isFinite(st.angleRad)).toBe(true);
+      expect(Number.isFinite(st.angularVel)).toBe(true);
+      if (st.angleRad > maxAngle) maxAngle = st.angleRad;
+    }
+    expect(maxAngle).toBeGreaterThan(1.15); // Underdamped inertial overshoot past target 1.0
+    expect(st.angleRad).toBeCloseTo(1.0, 2); // Settles cleanly near target
   });
 });
 

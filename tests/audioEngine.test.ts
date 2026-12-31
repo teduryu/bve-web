@@ -90,6 +90,11 @@ describe('MS3 Vehicle Sound & MotorNoise Parsers', () => {
     expect(sampleMotorNoiseChannel(table.channels.get(15), 3.0, 'volume')).toBeCloseTo(0.5, 4);
     // Channel 1 volume below its first defined speed (3.6) = 0
     expect(sampleMotorNoiseChannel(table.channels.get(1), 1.0, 'volume')).toBe(0);
+
+    // Frequency table linearly extrapolates past its last defined speed (BVE 5/6 MotorNoise spec)
+    const freqCsv = ['Bvets Motor Noise Table 0.01,,', '#,3', '0,0', '12.1,1'].join('\n');
+    const freqTable = parseMotorNoiseTableCsv(freqCsv);
+    expect(sampleMotorNoiseChannel(freqTable.channels.get(3), 18.15, 'frequency')).toBeCloseTo(1.5, 4);
   });
 });
 
