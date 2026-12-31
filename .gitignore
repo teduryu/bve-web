@@ -1,0 +1,16 @@
+# Dependencies & build
+node_modules/
+dist/
+coverage/
+*.local
+
+# Private local BVE scenarios (NEVER commit third-party route/vehicle data)
+.local-scenarios/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.log
