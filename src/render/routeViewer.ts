@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { TrainAudioEngine } from '../audio/index.ts';
 import { parseDirectXText } from '../parsers/directx/index.ts';
-import type { ParsedRouteMap, StructurePlacement } from '../parsers/map/index.ts';
+import {
+  lightDirectionToThreePosition,
+  RouteEnvironmentSampler,
+  type ParsedRouteMap,
+  type StructurePlacement,
+} from '../parsers/map/index.ts';
 import type { LoadedVehicleSpec } from '../parsers/vehicle/index.ts';
 import {
   expandRoutePlacements,
@@ -88,6 +93,7 @@ export class RouteViewer3D {
   private readonly resizeObserver: ResizeObserver;
   private readonly ambientLight: THREE.AmbientLight;
   private readonly dirLight: THREE.DirectionalLight;
+  private readonly backgroundGroup = new THREE.Group();
   private readonly worldGroup = new THREE.Group();
   private readonly trackLinesGroup = new THREE.Group();
   private readonly structuresGroup = new THREE.Group();
@@ -99,6 +105,11 @@ export class RouteViewer3D {
   private vfs: VirtualFileSystem | null = null;
   private textureLoader: VfsTextureLoader | null = null;
   private routeMap: ParsedRouteMap | null = null;
+  private envSampler: RouteEnvironmentSampler | null = null;
+  private activeBackgroundKey: string | null = null;
+  private desiredBackgroundKey: string | null = null;
+  private activeBackgroundObject: THREE.Object3D | null = null;
+  private activeBackgroundMaterials: THREE.Material[] = [];
   private alignment: RouteAlignment | null = null;
   private expanded: ExpandedRoutePlacements | null = null;
 
@@ -178,6 +189,8 @@ export class RouteViewer3D {
     this.worldGroup.add(this.structuresGroup);
     this.worldGroup.add(this.aiTrainsGroup);
     this.worldGroup.add(this.signalsGroup);
+    this.backgroundGroup.renderOrder = -1000;
+    this.scene.add(this.backgroundGroup);
     this.scene.add(this.worldGroup);
 
     this.bindPointerLook();
@@ -328,20 +341,7 @@ export class RouteViewer3D {
     this.audio.setRoute(vfs, map);
     this.expanded = expandRoutePlacements(map);
 
-    const [ar, ag, ab] = map.light.ambient;
-    const [dr, dg, db] = map.light.diffuse;
-    this.ambientLight.color.setRGB(ar, ag, ab);
-    this.dirLight.color.setRGB(dr, dg, db);
-
-    const fog = map.fogs[0];
-    if (fog) {
-      const fogColor = new THREE.Color(fog.r, fog.g, fog.b);
-      this.renderer.setClearColor(fogColor, 1);
-      this.scene.fog = new THREE.FogExp2(fogColor.getHex(), Math.min(0.005, Math.max(0.0001, fog.density)));
-    } else {
-      this.renderer.setClearColor(0x9fc2e6, 1);
-      this.scene.fog = new THREE.FogExp2(0x9fc2e6, 0.0007);
-    }
+    this.envSampler = new RouteEnvironmentSampler(map);
 
     if (map.structures.size === 0) {
       this.buildTrackCenterlines();
@@ -363,6 +363,7 @@ export class RouteViewer3D {
     this.aiTrainManager.reset(this.currentDistance);
     this.playing = false;
     this.resetViewOffset();
+    this.updateEnvironment(this.currentDistance);
     this.updateStreamingWindow();
     this.updateCameraFromPose(this.alignment.sampleOwnPose(this.currentDistance));
     this.emitHud(true);
@@ -417,6 +418,7 @@ export class RouteViewer3D {
     this.stationController.resetToDistance(this.currentDistance);
     this.aiTrainManager.reset(this.currentDistance);
     this.safetyPlugin.initialize(this.physics.getTelemetry().brakeNotch);
+    this.updateEnvironment(this.currentDistance);
     this.updateStreamingWindow();
     this.updateCameraFromPose(this.alignment.sampleOwnPose(this.currentDistance));
     this.emitHud(true);
@@ -473,6 +475,9 @@ export class RouteViewer3D {
         return;
       }
       this.modelCache.set(structureKey, built);
+      if (this.desiredBackgroundKey === structureKey) {
+        this.applyBackgroundFromCache(structureKey);
+      }
       this.updateStreamingWindow();
     } catch {
       if (this.vfs === activeVfs) {
@@ -694,6 +699,111 @@ export class RouteViewer3D {
     }
   }
 
+  private clearBackgroundMesh(): void {
+    if (this.activeBackgroundObject) {
+      this.backgroundGroup.remove(this.activeBackgroundObject);
+      this.activeBackgroundObject = null;
+    }
+    for (const mat of this.activeBackgroundMaterials) {
+      mat.dispose();
+    }
+    this.activeBackgroundMaterials = [];
+    this.activeBackgroundKey = null;
+  }
+
+  private applyBackgroundFromCache(structureKey: string): void {
+    if (this.activeBackgroundKey === structureKey) return;
+    const built = this.modelCache.get(structureKey);
+    if (!built) return;
+
+    this.clearBackgroundMesh();
+    const clone = built.group.clone(true);
+    const createdMats: THREE.Material[] = [];
+
+    clone.traverse((child) => {
+      child.frustumCulled = false;
+      child.renderOrder = -1000;
+      if (child instanceof THREE.Mesh) {
+        const convertMat = (srcMat: THREE.Material): THREE.Material => {
+          const phong = srcMat as THREE.MeshPhongMaterial;
+          const basic = new THREE.MeshBasicMaterial({
+            color: phong.color ? phong.color.clone() : new THREE.Color(0xffffff),
+            map: phong.map ?? null,
+            transparent: phong.transparent ?? false,
+            opacity: phong.opacity ?? 1,
+            side: THREE.DoubleSide,
+            fog: false,
+            depthTest: false,
+            depthWrite: false,
+          });
+          createdMats.push(basic);
+          return basic;
+        };
+        if (Array.isArray(child.material)) {
+          child.material = child.material.map(convertMat);
+        } else if (child.material) {
+          child.material = convertMat(child.material);
+        }
+      }
+    });
+
+    this.backgroundGroup.add(clone);
+    this.activeBackgroundObject = clone;
+    this.activeBackgroundMaterials = createdMats;
+    this.activeBackgroundKey = structureKey;
+  }
+
+  private updateEnvironment(distance: number): void {
+    if (!this.envSampler) return;
+
+    // 1. Dynamic Light (Ambient, Diffuse, Direction)
+    const light = this.envSampler.sampleLight(distance);
+    this.ambientLight.color.setRGB(light.ambient[0], light.ambient[1], light.ambient[2]);
+    this.dirLight.color.setRGB(light.diffuse[0], light.diffuse[1], light.diffuse[2]);
+    const [lx, ly, lz] = lightDirectionToThreePosition(light.direction[0], light.direction[1], 100);
+    this.dirLight.position.set(lx, ly, lz);
+
+    // 2. Dynamic Fog (Fog.Interpolate exponential + Legacy.Fog linear)
+    const fog = this.envSampler.sampleFog(distance);
+    const fogColor = new THREE.Color(fog.r, fog.g, fog.b);
+    this.renderer.setClearColor(fogColor, 1);
+    if (fog.kind === 'linear') {
+      if (fog.end > fog.start) {
+        if (this.scene.fog instanceof THREE.Fog) {
+          this.scene.fog.color.copy(fogColor);
+          this.scene.fog.near = fog.start;
+          this.scene.fog.far = fog.end;
+        } else {
+          this.scene.fog = new THREE.Fog(fogColor.getHex(), fog.start, fog.end);
+        }
+      } else {
+        this.scene.fog = null;
+      }
+    } else if (fog.density > 1e-7) {
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.copy(fogColor);
+        this.scene.fog.density = fog.density;
+      } else {
+        this.scene.fog = new THREE.FogExp2(fogColor.getHex(), fog.density);
+      }
+    } else {
+      this.scene.fog = null;
+    }
+
+    // 3. Dynamic Background.Change skybox/dome
+    const bgKey = this.envSampler.sampleBackground(distance);
+    if (bgKey !== this.desiredBackgroundKey) {
+      this.desiredBackgroundKey = bgKey;
+      if (!bgKey) {
+        this.clearBackgroundMesh();
+      } else if (this.modelCache.has(bgKey)) {
+        this.applyBackgroundFromCache(bgKey);
+      } else {
+        void this.ensureModelLoaded(bgKey);
+      }
+    }
+  }
+
   private updateCameraFromPose(pose: TrackPose): void {
     const baseMat = trackPoseToThreeMatrix(pose, 3);
     const eyeLocal = new THREE.Vector3(
@@ -702,6 +812,7 @@ export class RouteViewer3D {
       this.cabViewOffset.z,
     ).applyMatrix4(baseMat);
     this.camera.position.copy(eyeLocal);
+    this.backgroundGroup.position.copy(eyeLocal);
 
     const lookQuat = new THREE.Quaternion().setFromRotationMatrix(baseMat);
     const offsetQuat = new THREE.Quaternion().setFromEuler(
@@ -848,6 +959,7 @@ export class RouteViewer3D {
         );
         if (Math.abs(clampedDist - this.currentDistance) > 1e-4) {
           this.currentDistance = clampedDist;
+          this.updateEnvironment(this.currentDistance);
           this.updateStreamingWindow();
         }
       } else if (this.playing) {
@@ -857,6 +969,7 @@ export class RouteViewer3D {
           this.currentDistance = this.alignment.maxDistance;
           this.playing = false;
         }
+        this.updateEnvironment(this.currentDistance);
         this.updateStreamingWindow();
       }
 
@@ -905,6 +1018,9 @@ export class RouteViewer3D {
     this.textureLoader?.dispose();
     this.textureLoader = null;
     this.vfs = null;
+    this.clearBackgroundMesh();
+    this.desiredBackgroundKey = null;
+    this.envSampler = null;
     this.routeMap = null;
     this.alignment = null;
     this.expanded = null;

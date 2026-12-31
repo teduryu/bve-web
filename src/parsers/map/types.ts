@@ -1,3 +1,10 @@
+export interface BveFileHeader {
+  kind: string;
+  version: string;
+  encoding: string | null;
+  raw: string;
+}
+
 export interface StructureListEntry {
   key: string;
   /** Resolved VFS path to the .x file */
@@ -137,10 +144,31 @@ export interface SpeedLimitEvent {
 
 export interface FogEvent {
   distance: number;
+  /** `'exp'` for `Fog.Interpolate` (exponential density) or `'linear'` for `Legacy.Fog` (start/end) */
+  kind: 'exp' | 'linear';
   density: number;
+  /** Linear fog start distance in meters (`Legacy.Fog`) */
+  start?: number;
+  /** Linear fog end distance in meters (`Legacy.Fog`) */
+  end?: number;
   r: number;
   g: number;
   b: number;
+}
+
+export interface LightColorEvent {
+  distance: number;
+  r: number;
+  g: number;
+  b: number;
+}
+
+export interface LightDirectionEvent {
+  distance: number;
+  /** Elevation angle in radians */
+  pitch: number;
+  /** Azimuth angle in radians */
+  yaw: number;
 }
 
 export interface LightState {
@@ -149,6 +177,36 @@ export interface LightState {
   direction: [number, number];
 }
 
+export interface CabIlluminanceEvent {
+  distance: number;
+  /** Cab brightness ratio (0 = dark/night, 1 = daylight) */
+  value: number;
+  /** True for `CabIlluminance.Interpolate`, false for `CabIlluminance.Set` */
+  interpolate: boolean;
+}
+
+export interface JointNoiseEvent {
+  distance: number;
+  /** Index into vehicle `sound.txt` `[Switch]` section */
+  index: number;
+}
+
+export interface AdhesionEvent {
+  distance: number;
+  a: number;
+  b: number;
+  c: number;
+}
+
+export interface IrregularityEvent {
+  distance: number;
+  x: number;
+  y: number;
+  r: number;
+  lx: number;
+  ly: number;
+  lr: number;
+}
 
 export interface AiTrainCar {
   structureKey: string;
@@ -199,6 +257,7 @@ export interface SignalObjectPlacement {
 
 export interface ParsedRouteMap {
   entryPath: string;
+  header: BveFileHeader | null;
   scannedFiles: string[];
   minDistance: number;
   maxDistance: number;
@@ -213,7 +272,14 @@ export interface ParsedRouteMap {
   repeaters: RepeaterDefinition[];
   fogs: FogEvent[];
   light: LightState;
+  lightAmbients: LightColorEvent[];
+  lightDiffuses: LightColorEvent[];
+  lightDirections: LightDirectionEvent[];
   backgrounds: Array<{ distance: number; structureKey: string }>;
+  cabIlluminances: CabIlluminanceEvent[];
+  jointNoises: JointNoiseEvent[];
+  adhesions: AdhesionEvent[];
+  irregularities: IrregularityEvent[];
   sounds: Map<string, string>;
   sounds3D: Map<string, string>;
   soundTriggers: RouteSoundTrigger[];
