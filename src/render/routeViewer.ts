@@ -10,7 +10,17 @@ import {
   type ExpandedRoutePlacements,
   type TrackPose,
 } from '../route/index.ts';
-import { TrainPhysicsEngine, type TrainTelemetrySnapshot } from '../sim/index.ts';
+import {
+  AtsKey,
+  SignalManager,
+  StandardSafetyPlugin,
+  StationController,
+  TrainPhysicsEngine,
+  type SafetyHudSnapshot,
+  type SafetyMode,
+  type StationHudSnapshot,
+  type TrainTelemetrySnapshot,
+} from '../sim/index.ts';
 import type { VirtualFileSystem } from '../vfs/index.ts';
 import { CabPanelRenderer } from './cabPanelRenderer.ts';
 import { placementToThreeMatrix, trackPoseToThreeMatrix } from './routeTransform.ts';
@@ -36,6 +46,8 @@ export interface RouteHudState {
   telemetry: TrainTelemetrySnapshot;
   nextStationName: string | null;
   nextStationDistanceM: number | null;
+  safety: SafetyHudSnapshot;
+  station: StationHudSnapshot;
 }
 
 export interface RouteLoadStats {
@@ -47,6 +59,7 @@ export interface RouteLoadStats {
   explicitPlacements: number;
   repeaterInstances: number;
   unresolvedKeyCount: number;
+  putBetweenCount: number;
   skippedPutBetweenCount: number;
   stationStops: Array<{ distance: number; name: string }>;
   warnings: string[];
@@ -81,6 +94,11 @@ export class RouteViewer3D {
   private expanded: ExpandedRoutePlacements | null = null;
 
   private physics = new TrainPhysicsEngine();
+  private signalManager: SignalManager | null = null;
+  private readonly safetyPlugin = new StandardSafetyPlugin();
+  private stationController = new StationController([]);
+  private readonly atsPanel = new Int32Array(256);
+  private readonly atsSound = new Int32Array(256);
   private mode: RouteControlMode = 'drive';
   private cabViewOffset = { x: 0, y: 2.35, z: 0 };
 
@@ -206,6 +224,7 @@ export class RouteViewer3D {
   async loadVehicle(vfs: VirtualFileSystem, spec: LoadedVehicleSpec | null): Promise<void> {
     this.physics = new TrainPhysicsEngine(spec ?? undefined);
     this.physics.reset(this.currentDistance, true);
+    this.syncSafetyVehicleSpec();
 
     this.audio.setVehicle(vfs, spec);
 
@@ -225,6 +244,36 @@ export class RouteViewer3D {
       this.updateCameraFromPose(this.alignment.sampleOwnPose(this.currentDistance));
     }
     this.emitHud(true);
+  }
+
+  private syncSafetyVehicleSpec(): void {
+    const p = this.physics.params;
+    this.safetyPlugin.load({
+      brakeNotches: p.brakeNotchCount,
+      powerNotches: p.powerNotchCount,
+      atsNotch: 1,
+      b67Notch: Math.min(5, p.brakeNotchCount),
+      cars: Math.max(1, p.motorcarCount + p.trailerCount),
+    });
+    this.safetyPlugin.initialize(this.physics.getTelemetry().brakeNotch);
+  }
+
+  setSafetyMode(mode: SafetyMode): void {
+    this.safetyPlugin.setMode(mode);
+    this.emitHud(true);
+  }
+
+  getSafetyMode(): SafetyMode {
+    return this.safetyPlugin.getMode();
+  }
+
+  pressAtsKey(key: AtsKey): void {
+    this.safetyPlugin.keyDown(key);
+    this.emitHud(true);
+  }
+
+  releaseAtsKey(key: AtsKey): void {
+    this.safetyPlugin.keyUp(key);
   }
 
   setCabPanelVisible(visible: boolean): void {
@@ -273,6 +322,13 @@ export class RouteViewer3D {
     const firstPlacement = this.expanded.items[0]?.distance;
     this.currentDistance = firstStop ?? firstPlacement ?? Math.max(this.alignment.minDistance, 0);
     this.physics.reset(this.currentDistance, true);
+    this.signalManager = new SignalManager(map);
+    this.signalManager.reset(this.currentDistance);
+    this.safetyPlugin.setRouteSignalSpeedLimits(map.signalSpeedLimits);
+    this.safetyPlugin.setMode(this.signalManager.isAtcRoute() ? 'ATC' : 'ATS-P');
+    this.syncSafetyVehicleSpec();
+    this.stationController = new StationController(map.stationStops);
+    this.stationController.resetToDistance(this.currentDistance);
     this.playing = false;
     this.resetViewOffset();
     this.updateStreamingWindow();
@@ -288,6 +344,7 @@ export class RouteViewer3D {
       explicitPlacements: this.expanded.explicitCount,
       repeaterInstances: this.expanded.repeaterInstanceCount,
       unresolvedKeyCount: this.expanded.unresolvedKeyCount,
+      putBetweenCount: map.putBetweenCount,
       skippedPutBetweenCount: map.skippedPutBetweenCount,
       stationStops: map.stationStops.map((s) => ({ distance: s.distance, name: s.name })),
       warnings: [...map.warnings],
@@ -322,6 +379,9 @@ export class RouteViewer3D {
       Math.min(this.alignment.maxDistance, distance),
     );
     this.physics.reset(this.currentDistance, this.mode === 'drive');
+    this.signalManager?.reset(this.currentDistance);
+    this.stationController.resetToDistance(this.currentDistance);
+    this.safetyPlugin.initialize(this.physics.getTelemetry().brakeNotch);
     this.updateStreamingWindow();
     this.updateCameraFromPose(this.alignment.sampleOwnPose(this.currentDistance));
     this.emitHud(true);
@@ -425,6 +485,36 @@ export class RouteViewer3D {
 
       const clone = cached.group.clone(true);
       const pose = this.alignment.sampleTrackChordPose(p.trackKey, p.distance, p.span);
+      if (p.putBetweenTrackKey2 !== undefined) {
+        const span = Math.max(1, p.span || 25);
+        const p1Start = this.alignment.sampleTrackPose(p.trackKey, p.distance);
+        const p2Start = this.alignment.sampleTrackPose(p.putBetweenTrackKey2, p.distance);
+        const p1End = this.alignment.sampleTrackPose(p.trackKey, p.distance + span);
+        const p2End = this.alignment.sampleTrackPose(p.putBetweenTrackKey2, p.distance + span);
+
+        const dxStart = Math.hypot(p2Start.x - p1Start.x, p2Start.z - p1Start.z);
+        const dxEnd = Math.hypot(p2End.x - p1End.x, p2End.z - p1End.z);
+        if (dxStart > 0.25 && Math.abs(dxEnd - dxStart) > 0.02) {
+          const endRatio = Math.max(0.15, Math.min(4.0, dxEnd / dxStart));
+          clone.traverse((child) => {
+            if (child instanceof THREE.Mesh && child.geometry) {
+              const geom = child.geometry.clone();
+              const posAttr = geom.getAttribute('position');
+              if (posAttr) {
+                for (let vi = 0; vi < posAttr.count; vi++) {
+                  // Three.js Z is negated BVE forward Z (-z in [0, span])
+                  const zBve = -posAttr.getZ(vi);
+                  const t = Math.max(0, Math.min(1, zBve / span));
+                  const scaleX = 1 + t * (endRatio - 1);
+                  posAttr.setX(vi, posAttr.getX(vi) * scaleX);
+                }
+                posAttr.needsUpdate = true;
+              }
+              child.geometry = geom;
+            }
+          });
+        }
+      }
       const worldMat = placementToThreeMatrix(pose, p);
       clone.matrixAutoUpdate = false;
       clone.matrix.copy(worldMat);
@@ -496,6 +586,8 @@ export class RouteViewer3D {
       telemetry,
       nextStationName: nextSt?.name ?? null,
       nextStationDistanceM: nextSt?.dist ?? null,
+      safety: this.safetyPlugin.getHudState(),
+      station: this.stationController.getHudSnapshot(this.currentDistance),
     });
   }
 
@@ -511,7 +603,74 @@ export class RouteViewer3D {
       let telemetry = this.physics.getTelemetry();
       if (this.mode === 'drive') {
         const pose = this.alignment.sampleOwnPose(this.currentDistance);
-        telemetry = this.physics.step(dt, pose.gradientPermille, pose.curvature);
+        const preTel = this.physics.getTelemetry();
+        const simTimeSec = this.stationController.getSimTimeSec();
+
+        // 1. Evaluate block signals, PreTrain, beacons, and route speed limits
+        const sigRes = this.signalManager?.step(this.currentDistance, simTimeSec) ?? null;
+        if (sigRes) {
+          this.safetyPlugin.setSignal(sigRes.currentAspect);
+          for (const beacon of sigRes.triggeredBeacons) {
+            this.safetyPlugin.setBeaconData(beacon);
+          }
+        }
+
+        const stHudPre = this.stationController.getHudSnapshot(this.currentDistance);
+        this.safetyPlugin.setExternalContext({
+          routeSpeedLimitKmh: sigRes?.routeSpeedLimitKmh ?? null,
+          distanceToStopSignalM: sigRes?.distanceToStopSignalM ?? null,
+          stationInRange: stHudPre.inStopMargin,
+        });
+
+        // 2. Sync driver controls into safety plugin & run elapse()
+        this.safetyPlugin.setPower(preTel.powerNotch);
+        this.safetyPlugin.setBrake(preTel.brakeNotch);
+        this.safetyPlugin.setReverser(preTel.reverser);
+        if (preTel.doorsClosed) this.safetyPlugin.doorClose();
+        else this.safetyPlugin.doorOpen();
+
+        const handles = this.safetyPlugin.elapse(
+          {
+            location: this.currentDistance,
+            speed: preTel.speedKmh,
+            timeMs: Math.round(simTimeSec * 1000),
+            bcPressure: preTel.bcKpa,
+            mrPressure: preTel.mrKpa,
+            erPressure: Math.max(0, 490 - preTel.bcKpa * 0.4),
+            bpPressure: Math.max(0, 490 - preTel.bcKpa * 0.4),
+            sapPressure: preTel.bcKpa,
+            current: preTel.currentA,
+          },
+          this.atsPanel,
+          this.atsSound,
+        );
+
+        // 3. Step train physics with plugin overrides & atsPanel values
+        telemetry = this.physics.step(dt, pose.gradientPermille, pose.curvature, {
+          powerNotch: handles.power,
+          brakeNotch: handles.brake,
+          atsPanel: this.atsPanel,
+        });
+
+        // 4. Step station timetable controller (stop accuracy, dwell, melodies)
+        const stActions = this.stationController.step(
+          dt,
+          telemetry.distanceM,
+          telemetry.speedKmh,
+          telemetry.doorsClosed,
+        );
+        if (stActions.requestDoorsOpen) {
+          this.physics.setDoorsOpen(true);
+        } else if (stActions.requestDoorsClose) {
+          this.physics.setDoorsOpen(false);
+        }
+        if (stActions.playRouteSoundKey) {
+          this.audio.playRouteSound(stActions.playRouteSoundKey);
+        }
+
+        // 5. Execute plugin ATS/ATC audio commands
+        this.audio.updatePluginSounds(this.atsSound);
+
         const clampedDist = Math.max(
           this.alignment.minDistance,
           Math.min(this.alignment.maxDistance, telemetry.distanceM),

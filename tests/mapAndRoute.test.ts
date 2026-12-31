@@ -123,8 +123,9 @@ Repeater[Rail0].End();
     const parsed = await parseRouteMapFromVfs(vfs, 'Map.txt');
     expect(parsed.structures.size).toBe(2);
     expect(parsed.structures.get('rail246')?.filePath).toBe('structures/rail.x');
-    expect(parsed.stationStops).toEqual([{ distance: 995, stationKey: 'sta0', name: '渋谷（２）' }]);
-    expect(parsed.skippedPutBetweenCount).toBe(1);
+    expect(parsed.stationStops[0]).toMatchObject({ distance: 995, stationKey: 'sta0', name: '渋谷（２）' });
+    expect(parsed.putBetweenCount).toBe(1);
+    expect(parsed.skippedPutBetweenCount).toBe(0);
     expect(parsed.curves).toHaveLength(1);
     expect(parsed.curves[0]?.radius).toBe(-300);
     expect(parsed.gradients[0]?.gradient).toBe(15);
@@ -133,7 +134,7 @@ Repeater[Rail0].End();
     const expanded = expandRoutePlacements(parsed);
     // [925, 1025) step 25 -> 925, 950, 975, 1000 = 4 repeater instances + 1 explicit Put0
     expect(expanded.repeaterInstanceCount).toBe(4);
-    expect(expanded.explicitCount).toBe(1);
+    expect(expanded.explicitCount).toBe(2);
 
     const alignment = new RouteAlignment(parsed, 2.0);
     const pSub = alignment.sampleTrackPose('日比ルート', 950);

@@ -136,6 +136,7 @@ export interface VehicleSoundConfig {
   motor: Map<number, string>;
   run: Map<number, string>;
   flange: Map<number, string>;
+  ats: Map<number, string>;
   horn: { primary?: string; secondary?: string; music?: string };
   brake: { bcReleaseHigh?: string; bcRelease?: string; bcReleaseFull?: string };
   brakeHandle: { min?: string; release?: string; apply?: string; max?: string };

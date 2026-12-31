@@ -168,8 +168,15 @@ export function evaluatePanelSubject(subject: string, t: TrainTelemetrySnapshot)
       return t.reverser;
     case 'door':
       return t.doorsClosed ? 1 : 0;
-    default:
+    default: {
+      if (s.startsWith('ats')) {
+        const idx = Number.parseInt(s.slice(3), 10);
+        if (Number.isInteger(idx) && idx >= 0 && t.atsPanel && idx < t.atsPanel.length) {
+          return t.atsPanel[idx] ?? 0;
+        }
+      }
       return 0;
+    }
   }
 }
 

@@ -6,7 +6,7 @@ import {
   type VehicleSoundConfig,
 } from '../parsers/vehicle/index.ts';
 import type { TrackPose } from '../route/index.ts';
-import type { TrainTelemetrySnapshot } from '../sim/index.ts';
+import { ATS_SOUND_PLAY, ATS_SOUND_PLAYLOOPING, ATS_SOUND_STOP, type TrainTelemetrySnapshot } from '../sim/index.ts';
 import type { VirtualFileSystem } from '../vfs/index.ts';
 import { AudioBufferLruCache, type AudioCacheStats } from './audioBufferCache.ts';
 
@@ -69,6 +69,8 @@ export class TrainAudioEngine {
   private activeFlangeIndex = -1;
   private compressorVoice: LoopingVoice | null = null;
   private compressorWasRunning = false;
+  private readonly atsVoices = new Map<number, LoopingVoice>();
+  private readonly loadingAtsSounds = new Set<number>();
 
   // Route 3D voices (keyed by placement index)
   private readonly active3D = new Map<number, ActiveSound3DVoice>();
@@ -559,6 +561,71 @@ export class TrainAudioEngine {
     }
   }
 
+  /**
+   * Executes `atsplugin.h` sound commands (`ATS_SOUND_PLAY`, `ATS_SOUND_PLAYLOOPING`, `ATS_SOUND_STOP`)
+   * against the vehicle's `[Ats]` WAV map.
+   */
+  updatePluginSounds(soundCommands: Int32Array): void {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vfs || !this.vehicleSound) {
+      return;
+    }
+    const atsMap = this.vehicleSound.ats;
+    if (atsMap.size === 0) return;
+
+    const len = Math.min(256, soundCommands.length);
+    for (let idx = 0; idx < len; idx++) {
+      const cmd = soundCommands[idx]!;
+      if (cmd === ATS_SOUND_STOP) {
+        const existing = this.atsVoices.get(idx);
+        if (existing) {
+          this.stopVoice(existing);
+          this.atsVoices.delete(idx);
+        }
+      } else if (cmd === ATS_SOUND_PLAY) {
+        const wavPath = atsMap.get(idx);
+        if (wavPath) {
+          void this.playOneShot(wavPath, 0.72);
+        }
+      } else if (cmd === ATS_SOUND_PLAYLOOPING) {
+        const wavPath = atsMap.get(idx);
+        if (wavPath && !this.atsVoices.has(idx) && !this.loadingAtsSounds.has(idx)) {
+          void this.startAtsLoop(idx, wavPath);
+        }
+      }
+    }
+  }
+
+  private async startAtsLoop(idx: number, wavPath: string): Promise<void> {
+    if (!this.ctx || !this.masterGain || !this.vfs) return;
+    this.loadingAtsSounds.add(idx);
+    try {
+      const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
+      if (!buf || !this.ctx || !this.masterGain || this.atsVoices.has(idx)) return;
+      const source = this.ctx.createBufferSource();
+      source.buffer = buf;
+      source.loop = true;
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0.65;
+      source.connect(gain);
+      gain.connect(this.masterGain);
+      source.start();
+      this.atsVoices.set(idx, { source, gain, path: wavPath });
+    } finally {
+      this.loadingAtsSounds.delete(idx);
+    }
+  }
+
+  /**
+   * Plays a named route sound from `Sound.Load` (e.g. station arrival chime or departure melody).
+   */
+  playRouteSound(soundKey: string): void {
+    if (!this.routeMap) return;
+    const wavPath = this.routeMap.sounds.get(soundKey.toLowerCase());
+    if (wavPath) {
+      void this.playOneShot(wavPath, 0.72);
+    }
+  }
+
   private async playOneShot(vfsPath: string, volume: number): Promise<void> {
     if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vfs) return;
     const buf = await this.cache.getOrLoad(this.ctx, this.vfs, vfsPath);
@@ -597,6 +664,11 @@ export class TrainAudioEngine {
     this.activeFlangeIndex = -1;
     this.stopVoice(this.compressorVoice);
     this.compressorVoice = null;
+    for (const v of this.atsVoices.values()) {
+      this.stopVoice(v);
+    }
+    this.atsVoices.clear();
+    this.loadingAtsSounds.clear();
   }
 
   private stopAll3D(): void {

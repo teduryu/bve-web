@@ -1,6 +1,6 @@
 import { resolveRelativePath, type VirtualFileSystem } from '../../vfs/index.ts';
 import { evaluateMapExpr, splitMapArgs, type ExprEnv, type ExprValue } from './expression.ts';
-import { parseStationListText, parseStructureListText } from './lists.ts';
+import { parseBveTimeToSec, parseStationListText, parseStructureListText } from './lists.ts';
 import type {
   CurveEvent,
   FogEvent,
@@ -14,6 +14,10 @@ import type {
   StationStop,
   StructureListEntry,
   StructurePlacement,
+  BeaconEvent,
+  PreTrainPassEvent,
+  SectionEvent,
+  SpeedLimitEvent,
   TrackOffsetEvent,
 } from './types.ts';
 
@@ -158,6 +162,11 @@ export async function parseRouteMapFromVfs(
   const sound3DPlacements: RouteSound3DPlacement[] = [];
   const rollingNoiseChanges: Array<{ distance: number; index: number }> = [];
   const flangeNoiseChanges: Array<{ distance: number; index: number }> = [];
+  const signalSpeedLimits = new Map<number, number>();
+  const sections: SectionEvent[] = [];
+  const beacons: BeaconEvent[] = [];
+  const preTrainPasses: PreTrainPassEvent[] = [];
+  const speedLimits: SpeedLimitEvent[] = [];
 
   const light: LightState = {
     ambient: [0.55, 0.55, 0.6],
@@ -168,6 +177,7 @@ export async function parseRouteMapFromVfs(
   let gauge = 1.067;
   let minDistance = Infinity;
   let maxDistance = -Infinity;
+  let putBetweenCount = 0;
   let skippedPutBetweenCount = 0;
 
   const env: ExprEnv = {
@@ -276,7 +286,25 @@ export async function parseRouteMapFromVfs(
               span: evalNumArg(rawArgs, 2, env, 0),
             });
           } else if (sub1 === 'putbetween') {
-            skippedPutBetweenCount += 1;
+            const trackKey1 = normalizeTrackKey(evalStringOrRaw(rawArgs[0], env) || '0');
+            const trackKey2 = normalizeTrackKey(evalStringOrRaw(rawArgs[1], env) || '0');
+            const flag = Math.trunc(evalNumArg(rawArgs, 2, env, 0));
+            placements.push({
+              distance: d,
+              structureKey: rawKey.toLowerCase(),
+              trackKey: trackKey1,
+              x: 0,
+              y: 0,
+              z: 0,
+              rx: 0,
+              ry: 0,
+              rz: 0,
+              tilt: flag === 1 ? 0 : 1,
+              span: 25,
+              putBetweenTrackKey2: trackKey2,
+              putBetweenFlag: flag,
+            });
+            putBetweenCount += 1;
           }
           continue;
         }
@@ -475,6 +503,16 @@ export async function parseRouteMapFromVfs(
               distance: d,
               stationKey: stKey,
               name: entry?.name || rawKey || `Station @ ${d}m`,
+              doorSide: Math.trunc(evalNumArg(rawArgs, 0, env, -1)),
+              marginMin: evalNumArg(rawArgs, 1, env, -4),
+              marginMax: evalNumArg(rawArgs, 2, env, 4),
+              isPass: entry?.isPass ?? false,
+              arrivalTimeSec: entry?.arrivalTimeSec ?? null,
+              departureTimeSec: entry?.departureTimeSec ?? null,
+              stoppageTimeSec: entry?.stoppageTimeSec ?? 20,
+              defaultTimeSec: entry?.defaultTimeSec ?? null,
+              arrivalSoundKey: entry?.arrivalSoundKey ?? null,
+              departureSoundKey: entry?.departureSoundKey ?? null,
             });
           }
           continue;
@@ -576,6 +614,75 @@ export async function parseRouteMapFromVfs(
           continue;
         }
 
+        // Signal.SpeedLimit(v0, v1, ...)
+        if (root === 'signal' && sub1 === 'speedlimit') {
+          for (let i = 0; i < rawArgs.length; i++) {
+            const raw = rawArgs[i]?.trim() ?? '';
+            if (!raw) continue;
+            const val = evaluateMapExpr(raw, env);
+            if (typeof val === 'number' && Number.isFinite(val)) {
+              signalSpeedLimits.set(i, val);
+            }
+          }
+          continue;
+        }
+
+        // Section.BeginNew(s0, s1, ...) / Section.Begin(s0, s1, ...)
+        if (root === 'section' && (sub1 === 'beginnew' || sub1 === 'begin')) {
+          const aspects: number[] = [];
+          for (let i = 0; i < rawArgs.length; i++) {
+            const raw = rawArgs[i]?.trim() ?? '';
+            if (!raw) continue;
+            const val = evaluateMapExpr(raw, env);
+            if (typeof val === 'number' && Number.isFinite(val)) {
+              aspects.push(Math.trunc(val));
+            }
+          }
+          if (aspects.length > 0) {
+            sections.push({ distance: d, aspects });
+          }
+          continue;
+        }
+
+        // Beacon.Put(type, sectionIndex, sendData)
+        if (root === 'beacon' && sub1 === 'put') {
+          beacons.push({
+            distance: d,
+            type: Math.trunc(evalNumArg(rawArgs, 0, env, 0)),
+            sectionIndex: Math.trunc(evalNumArg(rawArgs, 1, env, 0)),
+            optional: Math.trunc(evalNumArg(rawArgs, 2, env, 0)),
+          });
+          continue;
+        }
+
+        // PreTrain.Pass(HH:MM:SS) or PreTrain.Pass(seconds)
+        if (root === 'pretrain' && sub1 === 'pass') {
+          const raw = rawArgs[0]?.trim() ?? '';
+          const timeFromClock = parseBveTimeToSec(raw);
+          if (timeFromClock !== null) {
+            preTrainPasses.push({ distance: d, timeSec: timeFromClock });
+          } else {
+            const val = evaluateMapExpr(raw, env);
+            if (typeof val === 'number' && Number.isFinite(val)) {
+              preTrainPasses.push({ distance: d, timeSec: val });
+            }
+          }
+          continue;
+        }
+
+        // SpeedLimit.Begin(kmh) / SpeedLimit.End()
+        if (root === 'speedlimit') {
+          if (sub1 === 'begin') {
+            speedLimits.push({
+              distance: d,
+              limitKmh: evalNumArg(rawArgs, 0, env, 80),
+            });
+          } else if (sub1 === 'end') {
+            speedLimits.push({ distance: d, limitKmh: null });
+          }
+          continue;
+        }
+
         continue;
       }
 
@@ -609,6 +716,10 @@ export async function parseRouteMapFromVfs(
   sound3DPlacements.sort((a, b) => a.distance - b.distance);
   rollingNoiseChanges.sort((a, b) => a.distance - b.distance);
   flangeNoiseChanges.sort((a, b) => a.distance - b.distance);
+  sections.sort((a, b) => a.distance - b.distance);
+  beacons.sort((a, b) => a.distance - b.distance);
+  preTrainPasses.sort((a, b) => a.distance - b.distance);
+  speedLimits.sort((a, b) => a.distance - b.distance);
 
   return {
     entryPath: entryMapPath,
@@ -633,6 +744,12 @@ export async function parseRouteMapFromVfs(
     sound3DPlacements,
     rollingNoiseChanges,
     flangeNoiseChanges,
+    signalSpeedLimits,
+    sections,
+    beacons,
+    preTrainPasses,
+    speedLimits,
+    putBetweenCount,
     skippedPutBetweenCount,
     warnings,
   };

@@ -20,9 +20,13 @@ export interface TrainTelemetrySnapshot {
   accelMs2: number;
   reverser: ReverserPosition;
   powerNotch: number;
-  /** 0 = release, 1..brakeNotchCount = service brake, brakeNotchCount + 1 = EB */
+  /** Driver brake handle notch: 0 = release, 1..brakeNotchCount = service brake, brakeNotchCount + 1 = EB */
   brakeNotch: number;
+  /** Effective brake notch after safety plugin (ATS/ATC) intervention */
+  effectiveBrakeNotch: number;
   isEmergencyBrake: boolean;
+  /** Optional ATS/ATC plugin panel values (ats0..ats255) */
+  atsPanel?: Int32Array;
   doorsClosed: boolean;
   doorsClosing: boolean;
   /** Brake cylinder pressure (kPa) */
@@ -61,11 +65,14 @@ export class TrainPhysicsEngine {
   private mrPressurePa = 780000;
   private compressorRunning = false;
   private currentA = 0;
+  private effectiveBrakeNotch = 4;
+  private atsPanel: Int32Array | undefined = undefined;
 
   constructor(spec?: Pick<LoadedVehicleSpec, 'parameters' | 'performance'>) {
     this.params = spec?.parameters ?? createDefaultVehicleParameters();
     this.performance = spec?.performance ?? createDefaultPerformanceTable();
     this.brakeNotch = Math.min(4, this.params.brakeNotchCount);
+    this.effectiveBrakeNotch = this.brakeNotch;
     this.mrPressurePa = this.params.compressorUpperPa;
     this.bcPressurePa = this.getTargetBcPressurePa();
   }
@@ -87,6 +94,7 @@ export class TrainPhysicsEngine {
     this.accelMs2 = 0;
     this.powerNotch = 0;
     this.brakeNotch = applyHoldingBrake ? Math.min(4, this.params.brakeNotchCount) : 0;
+    this.effectiveBrakeNotch = this.brakeNotch;
     this.doorsClosed = true;
     this.doorCloseRemainingSec = 0;
     this.powerDelayRemainingSec = 0;
@@ -110,6 +118,7 @@ export class TrainPhysicsEngine {
     if (clamped > 0) {
       if (this.brakeNotch > 0) this.brakeDelayRemainingSec = this.params.brakeLeverDelaySec;
       this.brakeNotch = 0;
+      this.effectiveBrakeNotch = 0;
     }
   }
 
@@ -119,6 +128,7 @@ export class TrainPhysicsEngine {
       this.brakeDelayRemainingSec = clamped >= this.emergencyBrakeNotch ? 0 : this.params.brakeLeverDelaySec;
     }
     this.brakeNotch = clamped;
+    this.effectiveBrakeNotch = clamped;
     if (clamped > 0) {
       this.powerNotch = 0;
     }
@@ -144,6 +154,7 @@ export class TrainPhysicsEngine {
   applyEmergencyBrake(): void {
     this.powerNotch = 0;
     this.brakeNotch = this.emergencyBrakeNotch;
+    this.effectiveBrakeNotch = this.emergencyBrakeNotch;
   }
 
   toggleDoors(): void {
@@ -161,8 +172,22 @@ export class TrainPhysicsEngine {
     }
   }
 
-  private getTargetBcPressurePa(): number {
-    const idx = Math.max(0, Math.min(this.params.bcPressureRates.length - 1, this.brakeNotch));
+  setDoorsOpen(open: boolean): void {
+    if (open) {
+      if (Math.abs(this.speedMs) > 0.35) return;
+      this.doorsClosed = false;
+      this.doorCloseRemainingSec = 0;
+    } else if (!this.doorsClosed && this.doorCloseRemainingSec === 0) {
+      if (this.params.doorCloseTimeSec > 0.05) {
+        this.doorCloseRemainingSec = this.params.doorCloseTimeSec;
+      } else {
+        this.doorsClosed = true;
+      }
+    }
+  }
+
+  private getTargetBcPressurePa(brakeNotch = this.effectiveBrakeNotch): number {
+    const idx = Math.max(0, Math.min(this.params.bcPressureRates.length - 1, brakeNotch));
     const rate = this.params.bcPressureRates[idx] ?? 0;
     return this.params.maxBcPressurePa * rate;
   }
@@ -170,7 +195,12 @@ export class TrainPhysicsEngine {
   /**
    * Advances longitudinal train dynamics by `dt` seconds given current track gradient (‰) and curvature (1/m).
    */
-  step(dt: number, gradientPermille: number, curvature: number): TrainTelemetrySnapshot {
+  step(
+    dt: number,
+    gradientPermille: number,
+    curvature: number,
+    override?: { powerNotch?: number; brakeNotch?: number; atsPanel?: Int32Array },
+  ): TrainTelemetrySnapshot {
     const safeDt = Math.min(0.05, Math.max(0, dt));
     if (safeDt <= 0) return this.getTelemetry();
 
@@ -188,10 +218,22 @@ export class TrainPhysicsEngine {
       this.brakeDelayRemainingSec = Math.max(0, this.brakeDelayRemainingSec - safeDt);
     }
 
-    // 1. Update pneumatic BC & MR pressure (after ECB lever delay)
-    const targetBc = this.getTargetBcPressurePa();
+    const effPower = override?.powerNotch !== undefined
+      ? Math.max(0, Math.min(this.params.powerNotchCount, Math.trunc(override.powerNotch)))
+      : this.powerNotch;
+    const effBrake = override?.brakeNotch !== undefined
+      ? Math.max(this.brakeNotch, Math.min(this.emergencyBrakeNotch, Math.trunc(override.brakeNotch)))
+      : this.brakeNotch;
+    this.effectiveBrakeNotch = effBrake;
+    if (override?.atsPanel) {
+      this.atsPanel = override.atsPanel;
+    }
+
+    // 1. Update pneumatic BC & MR pressure (after ECB lever delay; safety plugin overrides bypass lever delay)
+    const pluginIntervening = effBrake > this.brakeNotch;
+    const targetBc = this.getTargetBcPressurePa(effBrake);
     const prevBc = this.bcPressurePa;
-    if (this.brakeDelayRemainingSec <= 0) {
+    if (this.brakeDelayRemainingSec <= 0 || pluginIntervening) {
       const bcDiff = targetBc - this.bcPressurePa;
       const bcTau = bcDiff >= 0 ? 0.12 : 0.16; // Pneumatic cylinder response time constant (s)
       if (Math.abs(bcDiff) <= 250) {
@@ -228,25 +270,25 @@ export class TrainPhysicsEngine {
     const powerAllowed =
       this.reverser !== 0 &&
       this.doorsClosed &&
-      this.powerNotch > 0 &&
+      effPower > 0 &&
       this.powerDelayRemainingSec <= 0 &&
-      !(this.params.brakePriority && this.brakeNotch > 0);
+      !(this.params.brakePriority && effBrake > 0);
 
     if (powerAllowed) {
-      const perMotorN = sampleForceCurve(this.performance.powerForce, speedKmhAbs, this.powerNotch);
+      const perMotorN = sampleForceCurve(this.performance.powerForce, speedKmhAbs, effPower);
       tractionN = perMotorN * this.params.motorcarCount * this.reverser;
       if (this.performance.powerCurrent.length > 0) {
-        targetCurrentA = sampleForceCurve(this.performance.powerCurrent, speedKmhAbs, this.powerNotch);
+        targetCurrentA = sampleForceCurve(this.performance.powerCurrent, speedKmhAbs, effPower);
       } else {
         targetCurrentA = Math.min(400, Math.abs(tractionN) / 480);
       }
     } else if (
-      this.brakeNotch > 0 &&
-      this.brakeNotch < this.emergencyBrakeNotch &&
-      this.brakeDelayRemainingSec <= 0 &&
+      effBrake > 0 &&
+      effBrake < this.emergencyBrakeNotch &&
+      (this.brakeDelayRemainingSec <= 0 || pluginIntervening) &&
       speedKmhAbs > 0.15
     ) {
-      const brakeFrac = Math.min(1, this.brakeNotch / Math.max(1, this.params.brakeNotchCount));
+      const brakeFrac = Math.min(1, effBrake / Math.max(1, this.params.brakeNotchCount));
       if (this.performance.brakeCurrent.length > 0) {
         // BVE 5/6 Brake/Current.csv already defines the low-speed taper down to 0 km/h
         // so low-speed BrakeVol.csv channels (e.g. Ch 1 / Ch 0 at 6->0 km/h) sing smoothly to a stop.
@@ -310,7 +352,7 @@ export class TrainPhysicsEngine {
   }
 
   getTelemetry(): TrainTelemetrySnapshot {
-    const isEmergencyBrake = this.brakeNotch >= this.emergencyBrakeNotch;
+    const isEmergencyBrake = this.effectiveBrakeNotch >= this.emergencyBrakeNotch;
     let notchLabel = this.params.powerLabels[0] ?? '切';
     if (this.powerNotch > 0) {
       notchLabel = this.params.powerLabels[this.powerNotch] ?? `P${this.powerNotch}`;
@@ -331,7 +373,9 @@ export class TrainPhysicsEngine {
       reverser: this.reverser,
       powerNotch: this.powerNotch,
       brakeNotch: this.brakeNotch,
+      effectiveBrakeNotch: this.effectiveBrakeNotch,
       isEmergencyBrake,
+      atsPanel: this.atsPanel,
       doorsClosed: this.doorsClosed,
       doorsClosing: this.doorCloseRemainingSec > 0,
       bcKpa: this.bcPressurePa / 1000,

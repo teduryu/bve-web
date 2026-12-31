@@ -5,7 +5,7 @@ import {
   type AuditReport,
   type ReadinessTier,
 } from './audit/index.ts';
-import { parseRouteMapFromVfs } from './parsers/map/index.ts';
+import { formatSecToBveTime, parseRouteMapFromVfs } from './parsers/map/index.ts';
 import { loadVehicleFromVfs } from './parsers/vehicle/index.ts';
 import {
   RouteViewer3D,
@@ -13,6 +13,7 @@ import {
   type RouteControlMode,
   type RouteHudState,
 } from './render/index.ts';
+import { AtsKey, type SafetyMode } from './sim/index.ts';
 import { loadBuiltInDemoVfs } from './ui/demoLoader.ts';
 import { MemoryVfs, resolveRelativePath, type VirtualFileSystem } from './vfs/index.ts';
 
@@ -34,6 +35,8 @@ const auditTabPane = document.getElementById('audit-tab-pane') as HTMLElement;
 const btnModeDrive = document.getElementById('btn-mode-drive') as HTMLButtonElement;
 const btnModeFly = document.getElementById('btn-mode-fly') as HTMLButtonElement;
 const chkCabPanel = document.getElementById('chk-cab-panel') as HTMLInputElement;
+const chkTimetable = document.getElementById('chk-timetable') as HTMLInputElement;
+const timetableHudEl = document.getElementById('timetable-hud') as HTMLElement;
 const flythroughControls = document.getElementById('flythrough-controls') as HTMLElement;
 const cabControlsBar = document.getElementById('cab-controls-bar') as HTMLElement;
 
@@ -60,6 +63,10 @@ const btnDoors = document.getElementById('btn-doors') as HTMLButtonElement;
 const btnHorn = document.getElementById('btn-horn') as HTMLButtonElement;
 const btnAudioMute = document.getElementById('btn-audio-mute') as HTMLButtonElement;
 const audioVolSlider = document.getElementById('audio-vol-slider') as HTMLInputElement;
+const safetyModeSelect = document.getElementById('safety-mode-select') as HTMLSelectElement;
+const safetyBadge = document.getElementById('safety-badge') as HTMLElement;
+const btnAtsConfirm = document.getElementById('btn-ats-confirm') as HTMLButtonElement;
+const btnAtsReset = document.getElementById('btn-ats-reset') as HTMLButtonElement;
 const cabNotchReadout = document.getElementById('cab-notch-readout') as HTMLElement;
 
 const reportRoot = document.getElementById('report-root') as HTMLElement;
@@ -83,6 +90,7 @@ let activeTab: 'route' | 'audit' = 'route';
 let controlMode: RouteControlMode = 'drive';
 let isAuditing = false;
 let isScrubbing = false;
+let lastAtsAlarmActive = false;
 
 const TIER_LABELS: Record<ReadinessTier, string> = {
   ready_for_ms1: 'MS1 着手可能（テキスト .x / DLL 依存なし）',
@@ -170,6 +178,69 @@ function updateRouteHud(hud: RouteHudState): void {
   btnRevFwd.classList.toggle('primary', t.reverser === 1);
   btnNotchEb.classList.toggle('active-eb', t.isEmergencyBrake);
   btnDoors.textContent = t.doorsClosed ? 'ドア: 閉' : t.doorsClosing ? 'ドア: 閉扉中…' : 'ドア: 開';
+
+  // MS4 Safety HUD badge & mode selector sync
+  const sf = hud.safety;
+  lastAtsAlarmActive = sf.alarmActive;
+  if (safetyModeSelect.value !== sf.mode) {
+    safetyModeSelect.value = sf.mode;
+  }
+  const limStr = sf.speedLimitKmh !== null ? ` (${Math.round(sf.speedLimitKmh)} km/h)` : '';
+  safetyBadge.textContent = `${sf.signalLabel}${sf.mode !== 'ATC' ? limStr : ''}${sf.intervention !== 'none' ? ` · ${sf.statusText}` : ''}`;
+  safetyBadge.classList.remove('safety-ok', 'safety-warn', 'safety-danger');
+  if (sf.intervention === 'emergency' || sf.intervention === 'alarm' || sf.signalAspect === 0) {
+    safetyBadge.classList.add('safety-danger');
+  } else if (sf.intervention === 'service' || (sf.speedLimitKmh !== null && Math.abs(t.speedKmh) > sf.speedLimitKmh - 5)) {
+    safetyBadge.classList.add('safety-warn');
+  } else {
+    safetyBadge.classList.add('safety-ok');
+  }
+
+  // MS4 Timetable & Stop Accuracy HUD
+  const st = hud.station;
+  if (chkTimetable.checked && st.timetable.length > 0) {
+    timetableHudEl.classList.remove('hidden');
+    const clockStr = formatSecToBveTime(st.simTimeSec);
+    const startIdx = Math.max(0, st.currentStopIndex);
+    const slice = st.timetable.slice(startIdx, startIdx + 4);
+    const rowsHtml = slice
+      .map((s, idx) => {
+        const isNext = idx === 0;
+        const timeStr = s.isPass
+          ? '通過'
+          : s.departureTimeSec !== null
+            ? formatSecToBveTime(s.departureTimeSec)
+            : s.arrivalTimeSec !== null
+              ? formatSecToBveTime(s.arrivalTimeSec)
+              : '停車';
+        const cls = `tt-row${isNext ? ' tt-next' : ''}${s.isPass ? ' tt-pass' : ''}`;
+        return `<div class="${cls}"><span>${escapeHtml(s.name)}</span><span>${timeStr}</span></div>`;
+      })
+      .join('');
+
+    let bannerHtml = '';
+    if (st.phase === 'boarding') {
+      const offStr = st.lastStopRecord
+        ? `${st.lastStopRecord.offsetM >= 0 ? '+' : ''}${st.lastStopRecord.offsetM.toFixed(1)}m`
+        : '';
+      bannerHtml = `<div class="tt-stop-banner">停車中 (${offStr}) 発車まで ${Math.ceil(st.dwellRemainingSec)}s</div>`;
+    } else if (st.phase === 'ready_to_depart') {
+      bannerHtml = `<div class="tt-stop-banner">戸閉・出発進行</div>`;
+    } else if (st.phase === 'overrun') {
+      const offStr = st.lastStopRecord ? `+${st.lastStopRecord.offsetM.toFixed(1)}m` : '';
+      bannerHtml = `<div class="tt-stop-banner tt-warn">オーバーラン (${offStr})</div>`;
+    } else if (st.phase === 'approaching' && st.remainingM !== null && st.nextStop) {
+      const doorStr = st.nextStop.doorSide < 0 ? '左扉' : st.nextStop.doorSide > 0 ? '右扉' : '';
+      bannerHtml = `<div class="tt-stop-banner">停目まで ${st.remainingM.toFixed(1)} m ${doorStr}</div>`;
+    }
+
+    timetableHudEl.innerHTML =
+      `<div class="tt-header"><span>時刻表 (${sf.mode})</span><span class="tt-clock">${clockStr}</span></div>` +
+      rowsHtml +
+      bannerHtml;
+  } else {
+    timetableHudEl.classList.add('hidden');
+  }
 }
 
 function ensureRouteViewer(): RouteViewer3D {
@@ -241,12 +312,10 @@ async function loadSelectedRouteInto3D(vfs: VirtualFileSystem, report: AuditRepo
       routeStationSelect.disabled = true;
     }
 
-    const skippedNote =
-      stats.skippedPutBetweenCount > 0
-        ? ` | PutBetween スキップ: ${stats.skippedPutBetweenCount} 件`
-        : '';
+    const putBetweenNote =
+      stats.putBetweenCount > 0 ? ` (内 PutBetween ${stats.putBetweenCount})` : '';
     routeSummaryEl.textContent =
-      `${vehicleNote} | 距離程 ${stats.minDistance.toFixed(0)}m〜${stats.maxDistance.toFixed(0)}m | 登録ストラクチャ ${stats.structureDefinitions.toLocaleString()} 種 | 配置 ${stats.totalPlacements.toLocaleString()}${skippedNote}`;
+      `${vehicleNote} | 距離程 ${stats.minDistance.toFixed(0)}m〜${stats.maxDistance.toFixed(0)}m | 登録ストラクチャ ${stats.structureDefinitions.toLocaleString()} 種 | 配置 ${stats.totalPlacements.toLocaleString()}${putBetweenNote}`;
   } catch (err) {
     routeHudEl.textContent = `路線読み込みエラー: ${(err as Error).message}`;
   }
@@ -489,6 +558,24 @@ chkCabPanel.addEventListener('change', () => {
   routeViewer?.setCabPanelVisible(chkCabPanel.checked);
 });
 
+chkTimetable.addEventListener('change', () => {
+  timetableHudEl.classList.toggle('hidden', !chkTimetable.checked);
+});
+
+safetyModeSelect.addEventListener('change', () => {
+  routeViewer?.setSafetyMode(safetyModeSelect.value as SafetyMode);
+});
+
+btnAtsConfirm.addEventListener('click', () => {
+  routeViewer?.audioEngine.unlock();
+  routeViewer?.pressAtsKey(AtsKey.S);
+});
+
+btnAtsReset.addEventListener('click', () => {
+  routeViewer?.audioEngine.unlock();
+  routeViewer?.pressAtsKey(AtsKey.B1);
+});
+
 btnRoutePlay.addEventListener('click', () => {
   if (!routeViewer) return;
   const isCurrentlyPlaying = btnRoutePlay.textContent?.includes('一時停止');
@@ -619,11 +706,40 @@ window.addEventListener('keydown', (e) => {
     const curB = routeViewer.trainPhysics.getTelemetry().brakeNotch;
     routeViewer.trainPhysics.setBrakeNotch(curB + 1);
     routeViewer.notifyPhysicsChanged();
-  } else if (key === '/' || key === '1' || e.code === 'Space') {
+  } else if (e.code === 'Space') {
+    e.preventDefault();
+    routeViewer.audioEngine.unlock();
+    if (lastAtsAlarmActive) {
+      routeViewer.pressAtsKey(AtsKey.S);
+    } else {
+      routeViewer.trainPhysics.applyEmergencyBrake();
+      routeViewer.notifyPhysicsChanged();
+    }
+  } else if (key === '/' || key === '1') {
     e.preventDefault();
     routeViewer.audioEngine.unlock();
     routeViewer.trainPhysics.applyEmergencyBrake();
     routeViewer.notifyPhysicsChanged();
+  } else if (e.key === 'Insert') {
+    e.preventDefault();
+    routeViewer.audioEngine.unlock();
+    routeViewer.pressAtsKey(AtsKey.A1);
+  } else if (e.key === 'Delete') {
+    e.preventDefault();
+    routeViewer.pressAtsKey(AtsKey.A2);
+  } else if (e.key === 'Home') {
+    e.preventDefault();
+    routeViewer.audioEngine.unlock();
+    routeViewer.pressAtsKey(AtsKey.B1);
+  } else if (e.key === 'End') {
+    e.preventDefault();
+    routeViewer.pressAtsKey(AtsKey.B2);
+  } else if (e.key === 'PageUp') {
+    e.preventDefault();
+    routeViewer.pressAtsKey(AtsKey.C1);
+  } else if (e.key === 'PageDown') {
+    e.preventDefault();
+    routeViewer.pressAtsKey(AtsKey.C2);
   } else if (e.key === 'ArrowUp') {
     e.preventDefault();
     const cur = routeViewer.trainPhysics.getTelemetry().reverser;
