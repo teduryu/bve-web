@@ -5,14 +5,14 @@ import type {
   DirectXMesh,
   DirectXSceneIR,
 } from '../parsers/directx/index.ts';
-import type { VfsTextureLoader } from './textureLoader.ts';
+import type { TextureAlphaMode, VfsTextureLoader } from './textureLoader.ts';
 
 export interface BuildXOptions {
   /** Base VFS path of the .x file, used to resolve relative TextureFilename paths */
   modelPath?: string;
   /** Optional VFS texture loader; omit in headless/unit-test environments */
   textureLoader?: VfsTextureLoader;
-  /** Render both sides of faces (recommended for BVE thin structures/signs). Default: true */
+  /** Render both sides of all faces (when omitted/false, opaque faces use FrontSide backface culling while cutout/blend faces use DoubleSide). */
   doubleSide?: boolean;
   /** Convert Direct3D left-handed coords to Three.js right-handed coords. Default: true */
   convertLeftHanded?: boolean;
@@ -25,6 +25,7 @@ export interface BuiltXModel {
     vertexCount: number;
     triangleCount: number;
     materialCount: number;
+    uniqueMaterialCount: number;
     loadedTextureCount: number;
   };
   warnings: string[];
@@ -52,18 +53,26 @@ interface MaterialBucket {
 function buildGeometryFromDirectXMesh(
   mesh: DirectXMesh,
   convertLeftHanded: boolean,
-): { geometry: THREE.BufferGeometry; triangleCount: number; materialSlots: number[] } {
+): {
+  geometry: THREE.BufferGeometry;
+  triangleCount: number;
+  materialSlots: number[];
+  hasVertexAlpha: boolean;
+} {
   const zSign = convertLeftHanded ? -1 : 1;
   const hasNormals = Boolean(mesh.normals && mesh.normals.length > 0 && mesh.faceNormals);
   const hasUvs = Boolean(mesh.textureCoords && mesh.textureCoords.length > 0);
   const hasColors = Boolean(mesh.vertexColors && mesh.vertexColors.length > 0);
 
-  // Build vertex color lookup map if present
-  let colorByVert: Map<number, [number, number, number]> | null = null;
+  // Build RGBA vertex color lookup map (preserving vertex alpha `vc.a` — R-13)
+  let colorByVert: Map<number, [number, number, number, number]> | null = null;
+  let hasVertexAlpha = false;
   if (hasColors && mesh.vertexColors) {
     colorByVert = new Map();
     for (const vc of mesh.vertexColors) {
-      colorByVert.set(vc.index, [vc.r, vc.g, vc.b]);
+      const a = Number.isFinite(vc.a) ? Math.max(0, Math.min(1, vc.a)) : 1;
+      if (a < 0.999) hasVertexAlpha = true;
+      colorByVert.set(vc.index, [vc.r, vc.g, vc.b, a]);
     }
   }
 
@@ -101,8 +110,8 @@ function buildGeometryFromDirectXMesh(
     }
 
     if (colorByVert) {
-      const c = colorByVert.get(vIdx) ?? [1, 1, 1];
-      bucket.colors.push(c[0], c[1], c[2]);
+      const c = colorByVert.get(vIdx) ?? [1, 1, 1, 1];
+      bucket.colors.push(c[0], c[1], c[2], c[3]);
     }
   };
 
@@ -172,56 +181,105 @@ function buildGeometryFromDirectXMesh(
   if (hasUvs && allUvs.length === (allPositions.length / 3) * 2) {
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(allUvs, 2));
   }
-  if (colorByVert && allColors.length === allPositions.length) {
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(allColors, 3));
+  if (colorByVert && allColors.length === (allPositions.length / 3) * 4) {
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(allColors, 4));
   }
   geometry.computeBoundingSphere();
 
-  return { geometry, triangleCount, materialSlots };
+  return { geometry, triangleCount, materialSlots, hasVertexAlpha };
 }
 
-async function createThreeMaterial(
+function buildMaterialDedupKey(
   mat: DirectXMaterial | undefined,
   hasVertexColors: boolean,
+  hasVertexAlpha: boolean,
+  alphaMode: TextureAlphaMode,
+  doubleSide: boolean,
+  texKey: string,
+): string {
+  const fc = mat?.faceColor ?? [0.78, 0.78, 0.78, 1];
+  const sc = mat?.specularColor ?? [0.15, 0.15, 0.15];
+  const ec = mat?.emissiveColor ?? [0, 0, 0];
+  const p = Math.max(0, Math.min(256, mat?.power ?? 16));
+  return [
+    fc.map((v) => v.toFixed(4)).join(','),
+    sc.map((v) => v.toFixed(4)).join(','),
+    ec.map((v) => v.toFixed(4)).join(','),
+    p.toFixed(2),
+    texKey,
+    hasVertexColors ? 1 : 0,
+    hasVertexAlpha ? 1 : 0,
+    alphaMode,
+    doubleSide ? 1 : 0,
+  ].join('|');
+}
+
+async function createOrReuseThreeMaterial(
+  mat: DirectXMaterial | undefined,
+  hasVertexColors: boolean,
+  hasVertexAlpha: boolean,
   options: BuildXOptions,
   warnings: string[],
-  counters: { loadedTextureCount: number },
+  counters: { loadedTextureCount: number; uniqueMaterialCount: number },
+  matCache: Map<string, THREE.MeshPhongMaterial>,
+  uniqueMats: THREE.Material[],
 ): Promise<THREE.MeshPhongMaterial> {
-  const side = (options.doubleSide ?? true) ? THREE.DoubleSide : THREE.FrontSide;
   const fc = mat?.faceColor ?? [0.78, 0.78, 0.78, 1];
   const sc = mat?.specularColor ?? [0.15, 0.15, 0.15];
   const ec = mat?.emissiveColor ?? [0, 0, 0];
   const opacity = Number.isFinite(fc[3]) ? Math.min(1, Math.max(0, fc[3])) : 1;
 
   let map: THREE.Texture | null = null;
+  let alphaMode: TextureAlphaMode = 'opaque';
+  let texKey = '';
   if (mat?.textureFilename && options.textureLoader && options.modelPath) {
+    texKey = mat.textureFilename.toLowerCase();
     const res = await options.textureLoader.loadRelative(options.modelPath, mat.textureFilename);
     if (res.texture) {
       map = res.texture;
+      alphaMode = res.alphaMode ?? 'opaque';
       counters.loadedTextureCount += 1;
     } else if (res.warning) {
       warnings.push(res.warning);
     }
   }
 
-  return new THREE.MeshPhongMaterial({
+  const isBlend = opacity < 0.999 || hasVertexAlpha || alphaMode === 'blend';
+  const isCutout = !isBlend && alphaMode === 'cutout';
+  // R-08: Enable backface culling (FrontSide) for opaque solids unless caller explicitly forces doubleSide.
+  const useDoubleSide = Boolean(options.doubleSide) || isBlend || isCutout;
+  const side = useDoubleSide ? THREE.DoubleSide : THREE.FrontSide;
+
+  // R-07: Deduplicate identical materials within a model
+  const key = buildMaterialDedupKey(mat, hasVertexColors, hasVertexAlpha, alphaMode, useDoubleSide, texKey);
+  const existing = matCache.get(key);
+  if (existing) return existing;
+
+  const threeMat = new THREE.MeshPhongMaterial({
     name: mat?.name || '',
     color: new THREE.Color(fc[0], fc[1], fc[2]),
     specular: new THREE.Color(sc[0], sc[1], sc[2]),
     emissive: new THREE.Color(ec[0], ec[1], ec[2]),
     shininess: Math.max(0, Math.min(256, mat?.power ?? 16)),
     opacity,
-    transparent: opacity < 0.999,
-    alphaTest: map ? 0.1 : 0,
+    transparent: isBlend,
+    depthWrite: !isBlend,
+    alphaTest: isCutout ? 0.45 : 0,
     map,
     vertexColors: hasVertexColors,
     side,
   });
+
+  matCache.set(key, threeMat);
+  uniqueMats.push(threeMat);
+  counters.uniqueMaterialCount += 1;
+  return threeMat;
 }
 
 /**
  * Converts a parsed `DirectXSceneIR` into a Three.js `Group` with proper coordinate conversion,
- * per-material draw groups, vertex colors, and optional VFS-backed textures (PNG/BMP/JPG/DDS).
+ * per-material draw groups, RGBA vertex colors, alpha classification, backface culling,
+ * material deduplication, and optional VFS-backed textures (PNG/BMP/JPG/DDS).
  */
 export async function buildThreeGroupFromDirectX(
   ir: DirectXSceneIR,
@@ -232,18 +290,20 @@ export async function buildThreeGroupFromDirectX(
   root.name = options.modelPath ?? 'DirectXModel';
 
   const geometries: THREE.BufferGeometry[] = [];
-  const materials: THREE.Material[] = [];
+  const uniqueMaterials: THREE.Material[] = [];
+  const matCache = new Map<string, THREE.MeshPhongMaterial>();
   const warnings = [...ir.warnings];
   const counters = {
     meshCount: 0,
     vertexCount: 0,
     triangleCount: 0,
     materialCount: 0,
+    uniqueMaterialCount: 0,
     loadedTextureCount: 0,
   };
 
   async function buildMeshNode(mesh: DirectXMesh): Promise<THREE.Mesh> {
-    const { geometry, triangleCount, materialSlots } = buildGeometryFromDirectXMesh(
+    const { geometry, triangleCount, materialSlots, hasVertexAlpha } = buildGeometryFromDirectXMesh(
       mesh,
       convertLeftHanded,
     );
@@ -251,17 +311,31 @@ export async function buildThreeGroupFromDirectX(
 
     const hasVertexColors = Boolean(mesh.vertexColors && mesh.vertexColors.length > 0);
     const threeMats: THREE.Material[] = [];
+    let anyBlend = false;
+    let anyCutout = false;
 
     for (const slot of materialSlots) {
       const dxMat = mesh.materials[slot];
-      const threeMat = await createThreeMaterial(dxMat, hasVertexColors, options, warnings, counters);
+      const threeMat = await createOrReuseThreeMaterial(
+        dxMat,
+        hasVertexColors,
+        hasVertexAlpha,
+        options,
+        warnings,
+        counters,
+        matCache,
+        uniqueMaterials,
+      );
+      if (threeMat.transparent) anyBlend = true;
+      else if (threeMat.alphaTest > 0) anyCutout = true;
       threeMats.push(threeMat);
-      materials.push(threeMat);
     }
 
     const materialArg = threeMats.length === 1 ? threeMats[0]! : threeMats;
     const threeMesh = new THREE.Mesh(geometry, materialArg);
     threeMesh.name = mesh.name || `Mesh_${counters.meshCount}`;
+    // R-06: Draw opaque -> cutout -> semi-transparent
+    threeMesh.renderOrder = anyBlend ? 2 : anyCutout ? 1 : 0;
 
     counters.meshCount += 1;
     counters.vertexCount += mesh.vertices.length / 3;
@@ -304,7 +378,7 @@ export async function buildThreeGroupFromDirectX(
     warnings,
     dispose: () => {
       for (const g of geometries) g.dispose();
-      for (const m of materials) m.dispose();
+      for (const m of uniqueMaterials) m.dispose();
     },
   };
 }

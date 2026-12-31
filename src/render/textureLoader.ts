@@ -2,9 +2,12 @@ import * as THREE from 'three';
 import { DDSLoader } from 'three/examples/jsm/loaders/DDSLoader.js';
 import { getExtension, resolveRelativePath, type VirtualFileSystem } from '../vfs/index.ts';
 
+export type TextureAlphaMode = 'opaque' | 'cutout' | 'blend';
+
 export interface TextureLoadResult {
   texture: THREE.Texture | null;
   resolvedPath: string;
+  alphaMode?: TextureAlphaMode;
   warning?: string;
 }
 
@@ -16,6 +19,50 @@ const MIME_BY_EXT: Record<string, string> = {
   '.gif': 'image/gif',
   '.webp': 'image/webp',
 };
+
+/**
+ * Classifies RGBA pixel data into `'opaque'`, `'cutout'` (binary alpha mask),
+ * or `'blend'` (smooth semi-transparency).
+ */
+export function classifyTextureAlpha(rgba: Uint8ClampedArray): TextureAlphaMode {
+  let hasTransparent = false;
+  let semiCount = 0;
+  for (let i = 3; i < rgba.length; i += 4) {
+    const a = rgba[i]!;
+    if (a < 250) {
+      hasTransparent = true;
+      if (a > 10 && a < 245) {
+        semiCount += 1;
+        if (semiCount >= 8) return 'blend';
+      }
+    }
+  }
+  return hasTransparent ? 'cutout' : 'opaque';
+}
+
+function detectImageAlphaMode(image: HTMLImageElement | ImageBitmap, ext: string): TextureAlphaMode {
+  if (ext === '.jpg' || ext === '.jpeg') return 'opaque';
+  if (typeof document === 'undefined') return 'opaque';
+  const w = image instanceof ImageBitmap ? image.width : image.naturalWidth || image.width;
+  const h = image instanceof ImageBitmap ? image.height : image.naturalHeight || image.height;
+  if (w <= 0 || h <= 0) return 'opaque';
+
+  try {
+    // Downsample large textures to max 64x64 for fast classification
+    const sw = Math.min(64, w);
+    const sh = Math.min(64, h);
+    const canvas = document.createElement('canvas');
+    canvas.width = sw;
+    canvas.height = sh;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return 'opaque';
+    ctx.drawImage(image, 0, 0, sw, sh);
+    const data = ctx.getImageData(0, 0, sw, sh).data;
+    return classifyTextureAlpha(data);
+  } catch {
+    return 'opaque';
+  }
+}
 
 function decodeImageBlob(blob: Blob): Promise<HTMLImageElement | ImageBitmap> {
   if (typeof createImageBitmap === 'function') {
@@ -38,7 +85,7 @@ function decodeImageBlob(blob: Blob): Promise<HTMLImageElement | ImageBitmap> {
 
 /**
  * Loads PNG/BMP/JPG/GIF/WEBP and DDS textures from a VirtualFileSystem,
- * with per-path caching and proper disposal.
+ * with per-path caching, alpha classification, and proper disposal.
  */
 export class VfsTextureLoader {
   private readonly vfs: VirtualFileSystem;
@@ -98,7 +145,15 @@ export class VfsTextureLoader {
         tex.magFilter = THREE.LinearFilter;
         tex.needsUpdate = true;
         this.ownedTextures.add(tex);
-        return { texture: tex, resolvedPath };
+        // DXT3/DXT5 carry alpha channels; DXT1 may use 1-bit cutout
+        const isDxtAlpha =
+          parsed.format === THREE.RGBA_S3TC_DXT3_Format ||
+          parsed.format === THREE.RGBA_S3TC_DXT5_Format;
+        return {
+          texture: tex,
+          resolvedPath,
+          alphaMode: isDxtAlpha ? 'blend' : 'opaque',
+        };
       }
 
       const mime = MIME_BY_EXT[ext];
@@ -114,6 +169,7 @@ export class VfsTextureLoader {
       copy.set(bytes);
       const blob = new Blob([copy], { type: mime });
       const image = await decodeImageBlob(blob);
+      const alphaMode = detectImageAlphaMode(image, ext);
       const tex = new THREE.Texture(image);
       // DirectX .x UV origin is top-left (v=0 at top), matching flipY = false
       tex.flipY = false;
@@ -122,7 +178,7 @@ export class VfsTextureLoader {
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.needsUpdate = true;
       this.ownedTextures.add(tex);
-      return { texture: tex, resolvedPath };
+      return { texture: tex, resolvedPath, alphaMode };
     } catch (err) {
       return {
         texture: null,
