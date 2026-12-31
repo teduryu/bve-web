@@ -3,9 +3,13 @@ export { parsePanelText } from './panel.ts';
 export { createDefaultVehicleParameters, parseVehicleParametersText } from './parameters.ts';
 export {
   createDefaultPerformanceTable,
+  parseCurrentTableCsv,
   parseForceTableCsv,
   parsePerformanceIndexText,
+  parsePerformanceParamsCsv,
   sampleForceCurve,
+  samplePerformanceParam,
+  type ParsedCurrentTableResult,
   type ParsedPerformanceIndex,
 } from './performance.ts';
 export {
@@ -16,6 +20,10 @@ export {
   type ParsedMotorNoiseIndex,
 } from './sound.ts';
 export type {
+  AirSupplementParameters,
+  BcServoParameters,
+  BrakeControlType,
+  CurrentCircuitCurves,
   ForceCurveRow,
   LoadedVehicleSpec,
   MotorNoiseChannelPoint,
@@ -29,7 +37,11 @@ export type {
   PanelNeedle,
   PanelPilotLamp,
   PanelTimetable,
+  PerformanceParamsRow,
+  PerformanceParamsTable,
   PerformanceTable,
+  PneumaticPipeParameters,
+  VehicleDynamicsParameters,
   VehicleParameters,
   VehicleSoundConfig,
 } from './types.ts';

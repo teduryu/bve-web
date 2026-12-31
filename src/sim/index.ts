@@ -38,5 +38,6 @@ export {
 export {
   TrainPhysicsEngine,
   type ReverserPosition,
+  type BrakeForceBreakdown,
   type TrainTelemetrySnapshot,
 } from './trainPhysics.ts';
