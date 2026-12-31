@@ -31,7 +31,12 @@ import {
 } from '../sim/index.ts';
 import type { VirtualFileSystem } from '../vfs/index.ts';
 import { CabPanelRenderer } from './cabPanelRenderer.ts';
-import { placementToThreeMatrix, trackPoseToThreeMatrix } from './routeTransform.ts';
+import {
+  deformPutBetweenVertex,
+  placementToThreeMatrix,
+  resolveSignalAspectStructureKey,
+  trackPoseToThreeMatrix,
+} from './routeTransform.ts';
 import { VfsTextureLoader } from './textureLoader.ts';
 import { buildThreeGroupFromDirectX, type BuiltXModel } from './xMeshBuilder.ts';
 
@@ -80,6 +85,7 @@ export interface RouteLoadStats {
 interface ActiveInstance {
   placementIndex: number;
   object: THREE.Object3D;
+  ownedGeometries: THREE.BufferGeometry[];
 }
 
 /**
@@ -395,7 +401,7 @@ export class RouteViewer3D {
       signalPlacementCount: map.signalPlacements.length,
       skippedPutBetweenCount: map.skippedPutBetweenCount,
       stationStops: map.stationStops.map((s) => ({ distance: s.distance, name: s.name })),
-      warnings: [...map.warnings],
+      warnings: [...map.warnings, ...this.expanded.warnings],
     };
   }
 
@@ -514,6 +520,9 @@ export class RouteViewer3D {
     for (const [idx, inst] of this.activeInstances) {
       if (idx < startIdx || idx >= endIdx) {
         this.structuresGroup.remove(inst.object);
+        for (const geom of inst.ownedGeometries) {
+          geom.dispose();
+        }
         this.activeInstances.delete(idx);
       }
     }
@@ -537,6 +546,7 @@ export class RouteViewer3D {
       if (cached === null) continue;
 
       const clone = cached.group.clone(true);
+      const ownedGeometries: THREE.BufferGeometry[] = [];
       const pose = this.alignment.sampleTrackChordPose(p.trackKey, p.distance, p.span);
       if (p.putBetweenTrackKey2 !== undefined) {
         const span = Math.max(1, p.span || 25);
@@ -545,25 +555,44 @@ export class RouteViewer3D {
         const p1End = this.alignment.sampleTrackPose(p.trackKey, p.distance + span);
         const p2End = this.alignment.sampleTrackPose(p.putBetweenTrackKey2, p.distance + span);
 
-        const dxStart = Math.hypot(p2Start.x - p1Start.x, p2Start.z - p1Start.z);
-        const dxEnd = Math.hypot(p2End.x - p1End.x, p2End.z - p1End.z);
-        if (dxStart > 0.25 && Math.abs(dxEnd - dxStart) > 0.02) {
-          const endRatio = Math.max(0.15, Math.min(4.0, dxEnd / dxStart));
+        const rightStartX = Math.cos(p1Start.yaw);
+        const rightStartZ = -Math.sin(p1Start.yaw);
+        const startRelX =
+          (p2Start.x - p1Start.x) * rightStartX + (p2Start.z - p1Start.z) * rightStartZ;
+        const startRelY = p2Start.y - p1Start.y;
+
+        const rightEndX = Math.cos(p1End.yaw);
+        const rightEndZ = -Math.sin(p1End.yaw);
+        const endRelX = (p2End.x - p1End.x) * rightEndX + (p2End.z - p1End.z) * rightEndZ;
+        const endRelY = p2End.y - p1End.y;
+        const flag = p.putBetweenFlag ?? 0;
+
+        const needsDeform =
+          Math.abs(startRelX) > 0.05 &&
+          (Math.abs(endRelX - startRelX) > 0.01 ||
+            (flag === 0 && (Math.abs(startRelY) > 0.01 || Math.abs(endRelY) > 0.01)));
+
+        if (needsDeform) {
+          const pbParams = { span, startRelX, startRelY, endRelX, endRelY, flag };
           clone.traverse((child) => {
             if (child instanceof THREE.Mesh && child.geometry) {
               const geom = child.geometry.clone();
               const posAttr = geom.getAttribute('position');
               if (posAttr) {
                 for (let vi = 0; vi < posAttr.count; vi++) {
-                  // Three.js Z is negated BVE forward Z (-z in [0, span])
-                  const zBve = -posAttr.getZ(vi);
-                  const t = Math.max(0, Math.min(1, zBve / span));
-                  const scaleX = 1 + t * (endRatio - 1);
-                  posAttr.setX(vi, posAttr.getX(vi) * scaleX);
+                  const [nx, ny] = deformPutBetweenVertex(
+                    posAttr.getX(vi),
+                    posAttr.getY(vi),
+                    posAttr.getZ(vi),
+                    pbParams,
+                  );
+                  posAttr.setX(vi, nx);
+                  posAttr.setY(vi, ny);
                 }
                 posAttr.needsUpdate = true;
               }
               child.geometry = geom;
+              ownedGeometries.push(geom);
             }
           });
         }
@@ -574,7 +603,7 @@ export class RouteViewer3D {
       clone.matrixWorldNeedsUpdate = true;
 
       this.structuresGroup.add(clone);
-      this.activeInstances.set(i, { placementIndex: i, object: clone });
+      this.activeInstances.set(i, { placementIndex: i, object: clone, ownedGeometries });
     }
   }
 
@@ -661,9 +690,7 @@ export class RouteViewer3D {
       const aspect = this.signalManager
         ? this.signalManager.computeSectionAspect(secIdx, preSecIdx)
         : 4;
-      const structKey =
-        def.aspectStructureKeys.get(aspect) ??
-        def.aspectStructureKeys.values().next().value;
+      const structKey = resolveSignalAspectStructureKey(def.aspectStructureKeys, aspect);
       if (!structKey) continue;
 
       keepIdx.add(i);
@@ -1008,6 +1035,9 @@ export class RouteViewer3D {
     this.playing = false;
     for (const inst of this.activeInstances.values()) {
       this.structuresGroup.remove(inst.object);
+      for (const geom of inst.ownedGeometries) {
+        geom.dispose();
+      }
     }
     this.activeInstances.clear();
     for (const entry of this.activeAiCars.values()) {

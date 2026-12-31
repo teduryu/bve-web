@@ -36,7 +36,7 @@ interface LinearSegment {
 }
 
 interface TrackAxisCurve {
-  points: Array<{ d: number; v: number }>;
+  points: Array<{ d: number; v: number; radius?: number }>;
 }
 
 function buildCurvatureAndCantSegments(events: CurveEvent[]): {
@@ -182,9 +182,45 @@ function sampleAxisCurve(curve: TrackAxisCurve | undefined, d: number): number {
   const i1 = Math.min(pts.length - 1, lo);
   const p0 = pts[i0]!;
   const p1 = pts[i1]!;
-  if (p1.d === p0.d) return p1.v;
-  const t = (d - p0.d) / (p1.d - p0.d);
-  return p0.v + (p1.v - p0.v) * t;
+  const span = p1.d - p0.d;
+  if (span <= 0) return p1.v;
+  const u = d - p0.d;
+  const t = u / span;
+  let val = p0.v + (p1.v - p0.v) * t;
+  // Circular-arc / parabolic offset when radius is specified (`d²v/ds² = 1/R`)
+  if (p0.radius !== undefined && Math.abs(p0.radius) > 1) {
+    val -= (u * (span - u)) / (2 * p0.radius);
+  }
+  return val;
+}
+
+function computeLocalDiffStep(
+  xCurve: TrackAxisCurve | undefined,
+  yCurve: TrackAxisCurve | undefined,
+  d: number,
+  curvature: number,
+): number {
+  let step = Math.abs(curvature) > 0.002 ? 0.25 : 1.0;
+  const shrinkForCurve = (curve: TrackAxisCurve | undefined) => {
+    if (!curve || curve.points.length < 2) return;
+    const pts = curve.points;
+    let lo = 0;
+    let hi = pts.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid]!.d <= d) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    const i0 = Math.max(0, lo - 1);
+    const i1 = Math.min(pts.length - 1, lo);
+    const span = pts[i1]!.d - pts[i0]!.d;
+    if (span > 0) {
+      step = Math.min(step, span * 0.25);
+    }
+  };
+  shrinkForCurve(xCurve);
+  shrinkForCurve(yCurve);
+  return Math.max(0.1, Math.min(1.0, step));
 }
 
 /**
@@ -268,7 +304,13 @@ export class RouteAlignment {
   }
 
   private indexTrackOffsets(events: TrackOffsetEvent[]): void {
-    const pushPoint = (map: Map<string, TrackAxisCurve>, key: string, d: number, v: number) => {
+    const pushPoint = (
+      map: Map<string, TrackAxisCurve>,
+      key: string,
+      d: number,
+      v: number,
+      radius?: number,
+    ) => {
       let curve = map.get(key);
       if (!curve) {
         curve = { points: [] };
@@ -277,21 +319,22 @@ export class RouteAlignment {
       const pts = curve.points;
       if (pts.length > 0 && pts[pts.length - 1]!.d === d) {
         pts[pts.length - 1]!.v = v;
+        pts[pts.length - 1]!.radius = radius;
       } else {
-        pts.push({ d, v });
+        pts.push({ d, v, radius });
       }
     };
 
     for (const ev of events) {
       if (ev.axis === 'x' && ev.x !== undefined) {
-        pushPoint(this.trackX, ev.trackKey, ev.distance, ev.x);
+        pushPoint(this.trackX, ev.trackKey, ev.distance, ev.x, ev.radius);
       } else if (ev.axis === 'y' && ev.y !== undefined) {
-        pushPoint(this.trackY, ev.trackKey, ev.distance, ev.y);
+        pushPoint(this.trackY, ev.trackKey, ev.distance, ev.y, ev.radius);
       } else if (ev.axis === 'cant' && ev.cant !== undefined) {
         pushPoint(this.trackCant, ev.trackKey, ev.distance, ev.cant);
       } else if (ev.axis === 'position') {
-        if (ev.x !== undefined) pushPoint(this.trackX, ev.trackKey, ev.distance, ev.x);
-        if (ev.y !== undefined) pushPoint(this.trackY, ev.trackKey, ev.distance, ev.y);
+        if (ev.x !== undefined) pushPoint(this.trackX, ev.trackKey, ev.distance, ev.x, ev.radius);
+        if (ev.y !== undefined) pushPoint(this.trackY, ev.trackKey, ev.distance, ev.y, ev.radiusY);
       }
     }
   }
@@ -339,7 +382,7 @@ export class RouteAlignment {
     const rightZ = -Math.sin(own.yaw);
 
     // Estimate local heading/pitch delta from finite difference if track diverges from own track
-    const dStep = 2.0;
+    const dStep = computeLocalDiffStep(xCurve, yCurve, distance, own.curvature);
     const dxDs = (sampleAxisCurve(xCurve, distance + dStep) - sampleAxisCurve(xCurve, distance - dStep)) / (2 * dStep);
     const dyDs = (sampleAxisCurve(yCurve, distance + dStep) - sampleAxisCurve(yCurve, distance - dStep)) / (2 * dStep);
 

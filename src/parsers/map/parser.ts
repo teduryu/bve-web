@@ -391,7 +391,7 @@ export async function parseRouteMapFromVfs(
                 rz: 0,
                 tilt: evalNumArg(rawArgs, 1, env, 0),
                 span: evalNumArg(rawArgs, 2, env, 5),
-                interval: Math.max(0.5, evalNumArg(rawArgs, 3, env, 5)),
+                interval: Math.max(0.1, evalNumArg(rawArgs, 3, env, 5)),
                 structureKeys: structKeys,
               };
             } else {
@@ -412,7 +412,7 @@ export async function parseRouteMapFromVfs(
                 rz: evalNumArg(rawArgs, 6, env, 0),
                 tilt: evalNumArg(rawArgs, 7, env, 0),
                 span: evalNumArg(rawArgs, 8, env, 5),
-                interval: Math.max(0.5, evalNumArg(rawArgs, 9, env, 5)),
+                interval: Math.max(0.1, evalNumArg(rawArgs, 9, env, 5)),
                 structureKeys: structKeys,
               };
             }
@@ -517,17 +517,35 @@ export async function parseRouteMapFromVfs(
         if (root === 'track') {
           const trackKey = normalizeTrackKey(rawKey);
           if (sub1 === 'position') {
+            const radius = rawArgs.length > 2 ? evalNumArg(rawArgs, 2, env, 0) : 0;
+            const radiusY = rawArgs.length > 3 ? evalNumArg(rawArgs, 3, env, 0) : 0;
             trackOffsets.push({
               distance: d,
               trackKey,
               axis: 'position',
               x: evalNumArg(rawArgs, 0, env, 0),
               y: evalNumArg(rawArgs, 1, env, 0),
+              radius: radius !== 0 ? radius : undefined,
+              radiusY: radiusY !== 0 ? radiusY : undefined,
             });
           } else if (sub1 === 'x' && sub2 === 'interpolate') {
-            trackOffsets.push({ distance: d, trackKey, axis: 'x', x: evalNumArg(rawArgs, 0, env, 0) });
+            const radius = rawArgs.length > 1 ? evalNumArg(rawArgs, 1, env, 0) : 0;
+            trackOffsets.push({
+              distance: d,
+              trackKey,
+              axis: 'x',
+              x: evalNumArg(rawArgs, 0, env, 0),
+              radius: radius !== 0 ? radius : undefined,
+            });
           } else if (sub1 === 'y' && sub2 === 'interpolate') {
-            trackOffsets.push({ distance: d, trackKey, axis: 'y', y: evalNumArg(rawArgs, 0, env, 0) });
+            const radius = rawArgs.length > 1 ? evalNumArg(rawArgs, 1, env, 0) : 0;
+            trackOffsets.push({
+              distance: d,
+              trackKey,
+              axis: 'y',
+              y: evalNumArg(rawArgs, 0, env, 0),
+              radius: radius !== 0 ? radius : undefined,
+            });
           } else if (sub1 === 'cant' && sub2 === 'interpolate') {
             trackOffsets.push({
               distance: d,
