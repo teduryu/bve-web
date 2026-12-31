@@ -124,7 +124,7 @@ export class RouteViewer3D {
   private readonly atsPanel = new Int32Array(256);
   private readonly atsSound = new Int32Array(256);
   private mode: RouteControlMode = 'drive';
-  private cabViewOffset = { x: 0, y: 2.35, z: 0 };
+  private cabViewOffset = { x: -0.75, y: 2.4, z: 0.8 };
 
   private readonly modelCache = new Map<string, BuiltXModel | null>();
   private readonly pendingLoads = new Set<string>();
@@ -173,7 +173,7 @@ export class RouteViewer3D {
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0x9fc2e6, 0.0008);
 
-    this.camera = new THREE.PerspectiveCamera(50, width / height, 0.2, 1600);
+    this.camera = new THREE.PerspectiveCamera(50, width / height, 0.35, 1600);
 
     this.ambientLight = new THREE.AmbientLight(0xd8e2f0, 0.9);
     this.scene.add(this.ambientLight);
@@ -247,7 +247,7 @@ export class RouteViewer3D {
     const h = this.container.clientHeight;
     if (w <= 0 || h <= 0) return;
     this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.syncCameraWithPanelLayout(w, h);
     this.renderer.setSize(w, h);
   }
 
@@ -258,17 +258,14 @@ export class RouteViewer3D {
 
     this.audio.setVehicle(vfs, spec);
 
-    if (spec) {
-      this.cabViewOffset = {
-        x: spec.parameters.viewPoint.x,
-        y: spec.parameters.viewPoint.y,
-        z: 0,
-      };
-      await this.cabPanel?.loadPanel(vfs, spec.panel);
-    } else {
-      this.cabViewOffset = { x: 0, y: 2.35, z: 0 };
-      await this.cabPanel?.loadPanel(vfs, null);
-    }
+    const vp = this.physics.params.viewPoint;
+    this.cabViewOffset = {
+      x: vp.x,
+      y: vp.y,
+      z: -vp.z,
+    };
+    await this.cabPanel?.loadPanel(vfs, spec?.panel ?? null);
+    this.syncCameraWithPanelLayout();
 
     if (this.alignment) {
       this.updateCameraFromPose(this.alignment.sampleOwnPose(this.currentDistance));
@@ -320,6 +317,22 @@ export class RouteViewer3D {
 
   setCabPanelVisible(visible: boolean): void {
     this.cabPanel?.setVisible(visible);
+    this.syncCameraWithPanelLayout();
+  }
+
+  private syncCameraWithPanelLayout(width?: number, height?: number): void {
+    const w = width ?? this.container.clientWidth;
+    const h = height ?? this.container.clientHeight;
+    if (w <= 0 || h <= 0) return;
+    const layout = this.cabPanel?.getViewportLayout(w, h) ?? null;
+    if (layout) {
+      this.camera.fov = layout.cameraFovDeg;
+      this.camera.setViewOffset(w, h, layout.cameraViewOffsetX, layout.cameraViewOffsetY, w, h);
+    } else {
+      this.camera.fov = 50;
+      this.camera.clearViewOffset();
+    }
+    this.camera.updateProjectionMatrix();
   }
 
   setControlMode(mode: RouteControlMode): void {
@@ -437,7 +450,7 @@ export class RouteViewer3D {
 
   setDrawDistance(forwardMeters: number): void {
     this.drawDistanceForward = Math.max(150, Math.min(1500, forwardMeters));
-    this.camera.far = Math.max(1200, this.drawDistanceForward * 2.4);
+    this.camera.far = Math.max(1200, Math.min(2400, this.drawDistanceForward * 2.0));
     this.camera.updateProjectionMatrix();
     this.updateStreamingWindow();
     this.emitHud(true);
@@ -978,7 +991,12 @@ export class RouteViewer3D {
       this.updateSignalObjects(simTimeForWorld);
       const activePose = this.alignment.sampleOwnPose(this.currentDistance);
       this.updateCameraFromPose(activePose);
-      this.cabPanel?.render(telemetry, dt);
+      this.cabPanel?.render(telemetry, dt, {
+        cabIlluminance: this.envSampler?.sampleCabIlluminance(this.currentDistance) ?? 1.0,
+        simTimeSec: simTimeForWorld,
+        timetableStops: this.routeMap?.stationStops,
+        currentDistanceM: this.currentDistance,
+      });
       this.audio.update(telemetry, activePose);
       this.emitHud(false);
     }

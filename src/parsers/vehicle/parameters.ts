@@ -1,9 +1,11 @@
+import { getDataStartLineIndex } from '../map/lists.ts';
 import type { VehicleParameters } from './types.ts';
 
 export function createDefaultVehicleParameters(): VehicleParameters {
   return {
     firstCar: 'M',
     loadCompensating: true,
+    isOneLeverCab: false,
     powerNotchCount: 4,
     brakeNotchCount: 7,
     atsCancelNotch: 1,
@@ -34,19 +36,21 @@ function parseNum(raw: string, fallback: number): number {
 }
 
 /**
- * Parses `BveTs Vehicle Parameters 2.01` INI-style text (supporting both `[Cab]` and `[OneLeverCab]`).
+ * Parses `BveTs Vehicle Parameters 2.01` INI-style text (distinguishing `[Cab]` vs `[OneLeverCab]`).
  */
 export function parseVehicleParametersText(text: string): VehicleParameters {
   const params = createDefaultVehicleParameters();
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   let section = '';
 
-  for (let i = 1; i < lines.length; i++) {
+  for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
     const raw = lines[i]!.trim();
     if (!raw || raw.startsWith(';') || raw.startsWith('#')) continue;
 
     if (raw.startsWith('[') && raw.endsWith(']')) {
       section = raw.slice(1, -1).trim().toLowerCase();
+      if (section === 'onelevercab') params.isOneLeverCab = true;
+      else if (section === 'cab') params.isOneLeverCab = false;
       continue;
     }
 

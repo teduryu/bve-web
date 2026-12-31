@@ -19,7 +19,7 @@
 | MS | PR | テーマ | 担当ID | 状態 |
 | :---: | :---: | :--- | :--- | :---: |
 | **MS6** | **#12** | マップ環境イベント＆パーサ基盤 | `R-01, R-02, R-03, R-05, R-16, R-17, R-18, R-21` (8) | 完了 |
-| **MS6** | **#13** | 運転台夜間ブレンド＆消失点・パネル完全化 | `V-01, V-02, V-05..08, V-14..16, V-18, V-19, V-21, R-14, R-20` (14) | 未着手 |
+| **MS6** | **#13** | 運転台夜間ブレンド＆消失点・パネル完全化 | `V-01, V-02, V-05..08, V-14..16, V-18, V-19, V-21, R-14, R-20` (14) | 完了 |
 | **MS6** | **#14** | `PutBetween` 厳密化・GPUリーク・線形補間 | `R-04, R-11, R-12, R-15, R-19` (5) | 未着手 |
 | **MS6** | **#15** | DirectX MSZIP/Shift-JIS・透過・`InstancedMesh` | `R-06..09, R-13` (5) | 未着手 |
 | **MS7** | **#16** | 空気ブレーキ管（`ER`/`BP`/`SAP`）＆電空協調 | `V-03, V-04, V-10, V-11, V-13, V-17, V-20` (7) | 未着手 |
@@ -48,38 +48,38 @@
 - [ ] **R-11** [Medium / PR #14] `Track[].X/Y/Cant.Interpolate` および `Track.Position` の `radius`・関数引数対応
 - [ ] **R-12** [Medium / PR #14] `sampleTrackPose` の動的 `dStep` 化（急曲線・短区間精度向上）
 - [ ] **R-13** [Medium / PR #15] `MeshVertexColors` の頂点アルファ `vc.a` 反映
-- [ ] **R-14** [Medium / PR #13] `RouteViewer3D` の `viewPoint.z` 反映およびカメラ `near`/`far` 比最適化
+- [x] **R-14** [Medium / PR #13] `RouteViewer3D` の `viewPoint.z` 反映およびカメラ `near`/`far` 比最適化
 - [ ] **R-15** [Medium / PR #14] `Repeater.interval` 0.5m下限緩和および `MAX_INSTANCES_PER_REPEATER` 無言打ち切り改善
 - [x] **R-16** [Medium / PR #12] `evalStringOrRaw` の文字列結合式（`'prefix_' + $i` 等）評価対応
 - [x] **R-17** [Medium / PR #12] マップヘッダのバージョン/`:encoding` 解析とヘッダ省略ファイルの安全読み込み
 - [x] **R-18** [Low / PR #12] マップ式 `rand()` のシード決定性導入
 - [ ] **R-19** [Low / PR #14] `Signal` 現示未一致時の安全なフォールバック改善
-- [ ] **R-20** [Low / PR #13] `eyeY = 2.35` ハードコードの車両パラメータ連動化
+- [x] **R-20** [Low / PR #13] `eyeY = 2.35` ハードコードの車両パラメータ連動化
 - [x] **R-21** [Low / PR #12] 各種リストファイルヘッダの安全な判定・読み込み
 
 ### 2. 車両パーサ・走行物理・2D運転台パネル (`V-01`〜`V-21`)
 
-- [ ] **V-01** [Critical / PR #13] `NighttimeImage` 読み込みと `CabIlluminance` に連動した昼夜ブレンド描画
-- [ ] **V-02** [Critical / PR #13] `[This]` の `Center`/`Origin`/`Resolution`/`Perspective` に基づく消失点整合
+- [x] **V-01** [Critical / PR #13] `NighttimeImage` 読み込みと `CabIlluminance` に連動した昼夜ブレンド描画
+- [x] **V-02** [Critical / PR #13] `[This]` の `Center`/`Origin`/`Resolution`/`Perspective` に基づく消失点整合
 - [ ] **V-03** [Critical / PR #16] 空気ブレーキ管（`ER`/`BP`/`SAP`）および `[BcServo]`・`[AirSupplement]` 物理モデル実装
 - [ ] **V-04** [Critical / PR #16] `Brake/Force.csv` 電空協調ブレーキおよび拡張 `PerformanceCurve`（`Params.csv`, `ForceMax`, `CurrentMax`, `Current0`）対応
-- [ ] **V-05** [High / PR #13] `PanelDigitalNumber` の負値対応・夜間画像・透過色対応
-- [ ] **V-06** [High / PR #13] `[Needle]` の `StopPin`/`Backstop`/`Tilt` 実装および `NaturalFreq` 28 rad/s 上限撤廃
-- [ ] **V-07** [High / PR #13] パネル `Subject` 変数追加（`hour`, `min`, `sec`, `ms`, `constspeed`, `holdingbrake`, 桁分解 `kmph100`/`10`/`1`, `sec10`/`1`）
-- [ ] **V-08** [High / PR #13] `[Timetable]` パネルセクションのパースおよび描画
+- [x] **V-05** [High / PR #13] `PanelDigitalNumber` の負値対応・夜間画像・透過色対応
+- [x] **V-06** [High / PR #13] `[Needle]` の `StopPin`/`Backstop`/`Tilt` 実装および `NaturalFreq` 28 rad/s 上限撤廃
+- [x] **V-07** [High / PR #13] パネル `Subject` 変数追加（`hour`, `min`, `sec`, `ms`, `constspeed`, `holdingbrake`, 桁分解 `kmph100`/`10`/`1`, `sec10`/`1`）
+- [x] **V-08** [High / PR #13] `[Timetable]` パネルセクションのパースおよび描画
 - [ ] **V-09** [High / PR #17] 粘着・空転再粘着・ジャーク制限・定速制御（`ConstantSpeedControl`）・抑速（`HoldingBrake`）・非対称応答遅延（`DelayUp`/`DelayDown`）
 - [ ] **V-10** [Medium / PR #16] `brakePriority = false` 時の力行・ブレーキノッチ独立制御
 - [ ] **V-11** [Medium / PR #16] `Brake/Current.csv` 存在時の `RegenerationLimit` 適用
 - [ ] **V-12** [Medium / PR #17] `Irregularity` 連動の運転台左右揺れ・振動・加減速ピッチ
 - [ ] **V-13** [Medium / PR #16] `Current.csv` の `#a/#b/#c` 対応およびブレーキ電流多列対応
-- [ ] **V-14** [Medium / PR #13] `PanelDigitalGauge` の `Step` 離散化対応
-- [ ] **V-15** [Low / PR #13] `[This]` と負レイヤ要素の描画順序適正化
-- [ ] **V-16** [Low / PR #13] `panel.ts` の `#` インラインコメント除去
+- [x] **V-14** [Medium / PR #13] `PanelDigitalGauge` の `Step` 離散化対応
+- [x] **V-15** [Low / PR #13] `[This]` と負レイヤ要素の描画順序適正化
+- [x] **V-16** [Low / PR #13] `panel.ts` の `#` インラインコメント除去
 - [ ] **V-17** [Low / PR #16] `FirstCar` / `LoadCompensating` パラメータ適用
-- [ ] **V-18** [Low / PR #13] BMP 透過カラーキーの厳密一致判定
-- [ ] **V-19** [Low / PR #13] `[OneLeverCab]` と `[Cab]` セクションの区別
+- [x] **V-18** [Low / PR #13] BMP 透過カラーキーの厳密一致判定
+- [x] **V-19** [Low / PR #13] `[OneLeverCab]` と `[Cab]` セクションの区別
 - [ ] **V-20** [Low / PR #16] 回転慣性係数・Davis 走行抵抗係数の車両パラメータ連動
-- [ ] **V-21** [Low / PR #13] 車両ファイルヘッダのバージョン/`:encoding` 安全処理
+- [x] **V-21** [Low / PR #13] 車両ファイルヘッダのバージョン/`:encoding` 安全処理
 
 ### 3. 音声エンジン・保安装置 (`IPlugin`)・駅停車・操作系 (`A-01`〜`A-18`)
 

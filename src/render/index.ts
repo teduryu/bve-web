@@ -1,4 +1,16 @@
-export { CabPanelRenderer, evaluatePanelSubject } from './cabPanelRenderer.ts';
+export {
+  CabPanelRenderer,
+  computePanelLayout,
+  evaluatePanelSubject,
+  quantizeGaugeValue,
+  resolveDigitalNumberFrame,
+  stepNeedleSpring,
+  type CabPanelRenderOptions,
+  type NeedleSpringState,
+  type NeedleStopOptions,
+  type PanelSubjectContext,
+  type PanelViewportLayout,
+} from './cabPanelRenderer.ts';
 export { VfsTextureLoader, type TextureLoadResult } from './textureLoader.ts';
 export {
   buildThreeGroupFromDirectX,

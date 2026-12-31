@@ -28,6 +28,7 @@ export type {
   PanelElement,
   PanelNeedle,
   PanelPilotLamp,
+  PanelTimetable,
   PerformanceTable,
   VehicleParameters,
   VehicleSoundConfig,
