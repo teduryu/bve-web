@@ -112,16 +112,15 @@ export class StationController {
   }
 
   resetToDistance(distanceM: number): void {
-    this.currentIndex = 0;
+    this.currentIndex = this.stations.length;
     for (let i = 0; i < this.stations.length; i++) {
       if (this.stations[i]!.distance >= distanceM - 5) {
         this.currentIndex = i;
         break;
       }
-      this.currentIndex = i;
     }
     this.simTimeSec = this.resolveInitialTimeSec(this.currentIndex);
-    this.phase = 'running';
+    this.phase = this.currentIndex >= this.stations.length ? 'completed' : 'running';
     this.dwellElapsedSec = 0;
     this.extraDoorDelaySec = 0;
     this.doorIncidentsChecked = false;
@@ -192,7 +191,7 @@ export class StationController {
       const depTimeReached =
         target.departureTimeSec === null || this.simTimeSec >= target.departureTimeSec;
       const signalBlocksDeparture =
-        (target.signalFlag ?? 0) !== 0 && currentSignalAspect === 0;
+        (target.signalFlag ?? 0) !== 0 && (currentSignalAspect === 0 || currentSignalAspect === 10);
       this.holdingForSignal = signalBlocksDeparture;
 
       if (
@@ -240,8 +239,8 @@ export class StationController {
     this.holdingForSignal = false;
 
     if (this.phase === 'ready_to_depart') {
-      // Once train departs (> marginMax + 4m), advance to next station
-      if (offsetM > target.marginMax + 4) {
+      // Once train departs with doors closed (> marginMax + 4m), advance to next station
+      if (doorsClosed && offsetM > target.marginMax + 4) {
         this.currentIndex += 1;
         this.phase = this.currentIndex >= this.stations.length ? 'completed' : 'running';
         this.dwellElapsedSec = 0;

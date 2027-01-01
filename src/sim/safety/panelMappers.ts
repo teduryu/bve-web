@@ -108,12 +108,21 @@ export class TokyuCsAtcPanelMapper implements SafetyPanelMapper {
  */
 export function detectSafetyPanelMapper(panel: PanelConfig | null | undefined): SafetyPanelMapper {
   if (!panel) return new GenericSafetyPanelMapper();
+  let matchCount = 0;
+  let hasCsAtcSpeedLamp = false;
   for (const el of panel.elements) {
     if (!('subject' in el)) continue;
     const s = el.subject.toLowerCase();
-    if (s === 'ats51' || s === 'ats101' || s === 'ats108' || s === 'ats113' || s === 'ats251' || s === 'ats254') {
-      return new TokyuCsAtcPanelMapper();
+    if (s === 'ats101' || s === 'ats108' || s === 'ats113') {
+      hasCsAtcSpeedLamp = true;
+      matchCount += 1;
+    } else if (s === 'ats51' || s === 'ats251' || s === 'ats254') {
+      matchCount += 1;
     }
+  }
+  // Require at least 2 Tokyu CS-ATC markers (or a CS-ATC speed lamp + indicator) to avoid false positives on generic panels
+  if (matchCount >= 2 || (hasCsAtcSpeedLamp && matchCount >= 1)) {
+    return new TokyuCsAtcPanelMapper();
   }
   return new GenericSafetyPanelMapper();
 }

@@ -148,7 +148,7 @@ export class SignalManager {
     for (let i = nextStartIdx; i < this.sections.length; i++) {
       if (this.sections[i]!.distance < distanceM) continue;
       const asp = this.computeSectionAspect(i, preTrainSecIdx);
-      if (asp === 0) {
+      if (asp === 0 || asp === 10) {
         distanceToStopSignalM = Math.max(0, this.sections[i]!.distance - distanceM);
         break;
       }
@@ -164,8 +164,9 @@ export class SignalManager {
           ? b.distance > prevD && b.distance <= distanceM
           : b.distance < prevD && b.distance >= distanceM;
         if (crossed) {
-          // Resolve signed relative sectionIndex; out-of-range indices stay unresolved (-1) rather than clamping
-          const rawSecIdx = currentSectionIndex + b.sectionIndex;
+          // Resolve signed relative sectionIndex from the section containing the beacon itself
+          const beaconSecIdx = this.findSectionIndex(b.distance);
+          const rawSecIdx = beaconSecIdx + b.sectionIndex;
           const targetSecIdx =
             rawSecIdx >= 0 && rawSecIdx < this.sections.length ? rawSecIdx : -1;
           const targetAspect =

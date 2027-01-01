@@ -3,13 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>bve-web — BVE 5/6 運転シミュレーター (MS2) &amp; 診断ツール</title>
+    <title>bve-web — BVE 5/6 運転シミュレーター &amp; 診断ツール</title>
   </head>
   <body>
     <div id="app">
       <header class="topbar">
         <div>
-          <h1>bve-web <span class="badge">MS2 Cab &amp; Physics</span></h1>
+          <h1>bve-web <span class="badge">BVE 5/6 Runtime</span></h1>
           <p class="subtitle">
             BVE Trainsim 5 / 6 シナリオをローカルのまま読み込み、車両物理・運転台パネル・3D 路線走行・シナリオ診断を行います。
           </p>
@@ -43,10 +43,10 @@
 
       <nav id="mode-tabs" class="mode-tabs hidden" role="tablist">
         <button id="tab-route" class="tab-btn active" type="button" role="tab" aria-selected="true">
-          運転ビューア (MS1/MS2)
+          運転ビューア
         </button>
         <button id="tab-audit" class="tab-btn" type="button" role="tab" aria-selected="false">
-          シナリオ診断 &amp; .x 単体プレビュー (MS0)
+          シナリオ診断 &amp; .x 単体プレビュー
         </button>
       </nav>
 
@@ -54,7 +54,7 @@
       <section id="route-panel" class="card route-panel hidden">
         <div class="viewer-header">
           <div class="mode-switch-group">
-            <button id="btn-mode-drive" class="btn primary btn-sm" type="button">運転モード (MS2)</button>
+            <button id="btn-mode-drive" class="btn primary btn-sm" type="button">運転モード</button>
             <button id="btn-mode-fly" class="btn btn-sm" type="button">自動走行プレビュー</button>
           </div>
           <div class="viewer-toggles">
@@ -113,7 +113,7 @@
           </div>
 
           <div class="ctrl-group">
-            <span class="ctrl-label">マスコン (Z: 力行 / A: 減・B増 / Q,: B緩 / .: B増 / S: 切 / /・Space: EB)</span>
+            <span class="ctrl-label">マスコン (Z: 力行 / A: 減・B増 / Q,: B緩 / .: B増 / S: 切 / /・1: EB)</span>
             <div class="ctrl-btn-row">
               <button id="btn-notch-eb" class="btn btn-sm btn-danger" type="button">非常 (EB)</button>
               <button id="btn-notch-down" class="btn btn-sm" type="button">◀ ブレーキ増 (A)</button>
@@ -131,7 +131,7 @@
           </div>
 
           <div class="ctrl-group">
-            <span class="ctrl-label">音声 (MS3 Web Audio)</span>
+            <span class="ctrl-label">音声 (Web Audio)</span>
             <div class="ctrl-btn-row">
               <button id="btn-audio-mute" class="btn btn-sm primary" type="button">🔊 ON</button>
               <input id="audio-vol-slider" type="range" min="0" max="100" step="5" value="75" style="width: 72px;" title="マスター音量" />
@@ -139,7 +139,7 @@
           </div>
 
           <div class="ctrl-group">
-            <span class="ctrl-label">保安装置 (Insert: 確認 / Home: 復帰)</span>
+            <span class="ctrl-label">保安装置 (Space: 確認 / Insert: A1 / Home: 復帰)</span>
             <div class="ctrl-btn-row" style="align-items: center;">
               <select id="safety-mode-select" class="select-sm" title="保安装置モード">
                 <option value="ATC">ATC</option>

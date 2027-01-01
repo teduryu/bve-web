@@ -12,10 +12,12 @@ import type {
 } from './types.ts';
 
 function parsePair(raw: string, defA: number, defB: number): [number, number] {
-  const parts = raw.split(',').map((s) => Number(s.trim()));
+  const tokens = raw.split(',').map((s) => s.trim());
+  const a = tokens[0] !== undefined && tokens[0] !== '' ? Number(tokens[0]) : Number.NaN;
+  const b = tokens[1] !== undefined && tokens[1] !== '' ? Number(tokens[1]) : Number.NaN;
   return [
-    Number.isFinite(parts[0]) ? parts[0]! : defA,
-    Number.isFinite(parts[1]) ? parts[1]! : defB,
+    Number.isFinite(a) ? a : defA,
+    Number.isFinite(b) ? b : defB,
   ];
 }
 

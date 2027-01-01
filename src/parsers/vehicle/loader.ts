@@ -43,10 +43,14 @@ async function loadOptionalForceCsv(
   vfs: VirtualFileSystem,
   basePath: string,
   relPath: string | null,
+  warnings?: string[],
 ): Promise<ForceCurveRow[]> {
   if (!relPath) return [];
   const resolved = resolveRelativePath(basePath, relPath);
-  if (!vfs.has(resolved)) return [];
+  if (!vfs.has(resolved)) {
+    warnings?.push(`PerformanceCurve referenced CSV not found: ${resolved}`);
+    return [];
+  }
   const csv = await vfs.readText(resolved);
   return parseForceTableCsv(csv.text);
 }
@@ -109,6 +113,8 @@ export async function loadVehicleFromVfs(
           const parsed = parseCurrentTableCsv(csv.text);
           performance.powerCurrent = parsed.rows;
           performance.powerCurrentCircuits = parsed.circuits;
+        } else {
+          warnings.push(`PowerCurrent CSV not found: ${pcPath}`);
         }
       }
       if (idx.brakeCurrentPath) {
@@ -118,18 +124,23 @@ export async function loadVehicleFromVfs(
           const parsed = parseCurrentTableCsv(csv.text);
           performance.brakeCurrent = parsed.rows;
           performance.brakeCurrentCircuits = parsed.circuits;
+        } else {
+          warnings.push(`BrakeCurrent CSV not found: ${bcPath}`);
         }
       }
-      performance.powerForceMax = await loadOptionalForceCsv(vfs, perfPath, idx.powerForceMaxPath);
-      performance.brakeForceMax = await loadOptionalForceCsv(vfs, perfPath, idx.brakeForceMaxPath);
-      performance.powerCurrentMax = await loadOptionalForceCsv(vfs, perfPath, idx.powerCurrentMaxPath);
-      performance.brakeCurrentMax = await loadOptionalForceCsv(vfs, perfPath, idx.brakeCurrentMaxPath);
-      performance.powerCurrent0 = await loadOptionalForceCsv(vfs, perfPath, idx.powerCurrent0Path);
-      performance.brakeCurrent0 = await loadOptionalForceCsv(vfs, perfPath, idx.brakeCurrent0Path);
+      performance.powerForceMax = await loadOptionalForceCsv(vfs, perfPath, idx.powerForceMaxPath, warnings);
+      performance.brakeForceMax = await loadOptionalForceCsv(vfs, perfPath, idx.brakeForceMaxPath, warnings);
+      performance.powerCurrentMax = await loadOptionalForceCsv(vfs, perfPath, idx.powerCurrentMaxPath, warnings);
+      performance.brakeCurrentMax = await loadOptionalForceCsv(vfs, perfPath, idx.brakeCurrentMaxPath, warnings);
+      performance.powerCurrent0 = await loadOptionalForceCsv(vfs, perfPath, idx.powerCurrent0Path, warnings);
+      performance.brakeCurrent0 = await loadOptionalForceCsv(vfs, perfPath, idx.brakeCurrent0Path, warnings);
       const loadParamsCsv = async (rel: string | null) => {
         if (!rel) return null;
         const pCsvPath = resolveRelativePath(perfPath, rel);
-        if (!vfs.has(pCsvPath)) return null;
+        if (!vfs.has(pCsvPath)) {
+          warnings.push(`Performance Params CSV not found: ${pCsvPath}`);
+          return null;
+        }
         const csv = await vfs.readText(pCsvPath);
         return parsePerformanceParamsCsv(csv.text);
       };

@@ -228,10 +228,13 @@ export class XPreviewViewport {
 
   dispose(): void {
     this.disposed = true;
+    this.loadGeneration += 1;
     cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
     this.clearModel();
     this.activeTextureLoader?.dispose();
+    this.gridHelper.dispose();
+    this.axesHelper.dispose();
     this.controls.dispose();
     this.renderer.dispose();
   }

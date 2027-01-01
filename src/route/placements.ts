@@ -42,11 +42,9 @@ export function expandRoutePlacements(map: ParsedRouteMap): ExpandedRoutePlaceme
 
     let stepIdx = 0;
     let d = rep.startDistance;
-    for (
-      ;
-      (endD > rep.startDistance ? d < endD - 1e-6 : d <= endD + 1e-6) && stepIdx < MAX_INSTANCES_PER_REPEATER;
-      d += interval, stepIdx += 1
-    ) {
+    for (; stepIdx < MAX_INSTANCES_PER_REPEATER; stepIdx += 1) {
+      d = rep.startDistance + stepIdx * interval;
+      if (endD > rep.startDistance ? d >= endD - 1e-6 : d > endD + 1e-6) break;
       const structKey = rep.structureKeys[stepIdx % rep.structureKeys.length]!;
       if (!map.structures.has(structKey)) {
         unresolvedKeyCount += 1;

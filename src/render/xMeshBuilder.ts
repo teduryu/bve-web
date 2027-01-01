@@ -229,7 +229,7 @@ async function createOrReuseThreeMaterial(
   hasVertexAlpha: boolean,
   options: BuildXOptions,
   warnings: string[],
-  counters: { loadedTextureCount: number; uniqueMaterialCount: number },
+  counters: { loadedTextureCount: number; uniqueMaterialCount: number; loadedTexturePaths: Set<string> },
   matCache: Map<string, THREE.MeshPhongMaterial>,
   uniqueMats: THREE.Material[],
 ): Promise<THREE.MeshPhongMaterial> {
@@ -247,7 +247,10 @@ async function createOrReuseThreeMaterial(
     if (res.texture) {
       map = res.texture;
       alphaMode = res.alphaMode ?? 'opaque';
-      counters.loadedTextureCount += 1;
+      if (!counters.loadedTexturePaths.has(texKey)) {
+        counters.loadedTexturePaths.add(texKey);
+        counters.loadedTextureCount = counters.loadedTexturePaths.size;
+      }
     } else if (res.warning) {
       warnings.push(res.warning);
     }
@@ -302,6 +305,7 @@ export async function buildThreeGroupFromDirectX(
   const uniqueMaterials: THREE.Material[] = [];
   const matCache = new Map<string, THREE.MeshPhongMaterial>();
   const warnings = [...ir.warnings];
+  const loadedTexturePaths = new Set<string>();
   const counters = {
     meshCount: 0,
     vertexCount: 0,
@@ -309,6 +313,7 @@ export async function buildThreeGroupFromDirectX(
     materialCount: 0,
     uniqueMaterialCount: 0,
     loadedTextureCount: 0,
+    loadedTexturePaths,
   };
 
   async function buildMeshNode(mesh: DirectXMesh): Promise<THREE.Mesh> {
@@ -384,7 +389,14 @@ export async function buildThreeGroupFromDirectX(
 
   return {
     group: root,
-    stats: counters,
+    stats: {
+      meshCount: counters.meshCount,
+      vertexCount: counters.vertexCount,
+      triangleCount: counters.triangleCount,
+      materialCount: counters.materialCount,
+      uniqueMaterialCount: counters.uniqueMaterialCount,
+      loadedTextureCount: counters.loadedTextureCount,
+    },
     warnings,
     dispose: () => {
       for (const g of geometries) g.dispose();
