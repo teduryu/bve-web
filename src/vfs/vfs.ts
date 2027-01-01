@@ -1,4 +1,4 @@
-import { unzip } from 'fflate';
+import { Unzip, UnzipInflate, UnzipPassThrough } from 'fflate';
 import { decodeBveText, type DecodedTextResult } from './encoding.ts';
 import { getExtension, normalizePath, toLookupKey } from './path.ts';
 
@@ -36,11 +36,18 @@ const DEFAULT_MAX_ZIP_FILES = 50_000;
 
 export class MemoryVfs implements VirtualFileSystem {
   readonly label: string;
+  readonly warnings: string[] = [];
   private readonly entries = new Map<string, VfsEntry>();
 
   constructor(label: string, entries: VfsEntry[]) {
     this.label = label;
     for (const entry of entries) {
+      const existing = this.entries.get(entry.key);
+      if (existing && existing.path !== entry.path) {
+        this.warnings.push(
+          `Case-insensitive/NFC path collision in VFS: "${entry.path}" overwrote "${existing.path}"`,
+        );
+      }
       this.entries.set(entry.key, entry);
     }
   }
@@ -153,51 +160,92 @@ export class MemoryVfs implements VirtualFileSystem {
     const maxFiles = options.maxFiles ?? DEFAULT_MAX_ZIP_FILES;
 
     const extracted = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
-      let totalSize = 0;
+      const out: Record<string, Uint8Array> = {};
       let fileCount = 0;
+      let declaredBytes = 0;
+      let actualBytes = 0;
+      let failed = false;
 
-      unzip(
-        zipBytes,
-        {
-          filter(file) {
-            if (file.name.endsWith('/')) return false;
-            fileCount += 1;
-            totalSize += file.originalSize;
-            if (fileCount > maxFiles || totalSize > maxTotalBytes) {
-              return false;
-            }
-            return true;
-          },
-        },
-        (err, data) => {
+      const fail = (err: Error): void => {
+        if (failed) return;
+        failed = true;
+        reject(err);
+      };
+
+      const uz = new Unzip((file) => {
+        if (failed) return;
+        if (file.name.endsWith('/')) return;
+        fileCount += 1;
+        if (fileCount > maxFiles) {
+          fail(new Error(`ZIP archive exceeds maximum file limit (${maxFiles})`));
+          return;
+        }
+        if (typeof file.originalSize === 'number' && Number.isFinite(file.originalSize)) {
+          declaredBytes += file.originalSize;
+          if (declaredBytes > maxTotalBytes) {
+            fail(new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`));
+            return;
+          }
+        }
+
+        const chunks: Uint8Array[] = [];
+        let entryBytes = 0;
+        file.ondata = (err, data, final) => {
+          if (failed) return;
           if (err) {
-            reject(err);
+            fail(err instanceof Error ? err : new Error(String(err)));
             return;
           }
-          if (fileCount > maxFiles) {
-            reject(new Error(`ZIP archive exceeds maximum file limit (${maxFiles})`));
-            return;
-          }
-          if (totalSize > maxTotalBytes) {
-            reject(new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`));
-            return;
-          }
-          // Verify actual inflated byte count (do not trust ZIP header originalSize alone)
-          let actualBytes = 0;
-          for (const chunk of Object.values(data)) {
-            actualBytes += chunk.byteLength;
+          if (data && data.byteLength > 0) {
+            actualBytes += data.byteLength;
             if (actualBytes > maxTotalBytes) {
-              reject(
+              try {
+                file.terminate();
+              } catch {
+                // ignore
+              }
+              fail(
                 new Error(
                   `ZIP archive actual uncompressed size exceeds limit (${maxTotalBytes} bytes)`,
                 ),
               );
               return;
             }
+            chunks.push(data);
+            entryBytes += data.byteLength;
           }
-          resolve(data);
-        },
-      );
+          if (final) {
+            if (chunks.length === 1) {
+              out[file.name] = chunks[0]!;
+            } else {
+              const merged = new Uint8Array(entryBytes);
+              let off = 0;
+              for (const c of chunks) {
+                merged.set(c, off);
+                off += c.byteLength;
+              }
+              out[file.name] = merged;
+            }
+          }
+        };
+        try {
+          file.start();
+        } catch (err) {
+          fail(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+
+      uz.register(UnzipPassThrough);
+      uz.register(UnzipInflate);
+      try {
+        uz.push(zipBytes, true);
+      } catch (err) {
+        fail(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+      if (!failed) {
+        resolve(out);
+      }
     });
 
     const entries: VfsEntry[] = Object.entries(extracted).map(([rawPath, bytes]) => {

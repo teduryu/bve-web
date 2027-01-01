@@ -21,21 +21,21 @@ Total tracked items: **97** (Critical: 0, High: 13, Medium: 42, Low: 42).
 - [x] `R2-M34` `src/sim/stationController.ts`: Allow `ready_to_depart` to advance past overrun clear threshold even if `doorsClosed` is false.
 
 ## Phase 2 (PR #26) — VFS, Audit, Map Parser & Alignment (M:9, L:6 = 15 items)
-- [ ] `R2-M01` `src/vfs/vfs.ts`: Streaming `fflate.Unzip` size-cap enforcement during inflation.
-- [ ] `R2-M02` `src/vfs/path.ts` + `src/vfs/vfs.ts`: Clamp/strip leading `..` path traversal segments.
-- [ ] `R2-M03` `src/vfs/encoding.ts`: Prioritize UTF-8 BOM over stale `:shift_jis` header.
-- [ ] `R2-M04` `src/parsers/map/expression.ts`: Handle escaped backslash `\\` before closing quote.
-- [ ] `R2-M05` `src/parsers/map/parser.ts`: Unescape quoted literals in `evalStringOrRaw` and avoid corrupting unquoted filenames containing `+`.
-- [ ] `R2-M06` `src/parsers/map/parser.ts`: Update `lastCurveRadius`/`lastCurveCant`/`lastGradient` in `Legacy.Curve`/`Legacy.Pitch`.
-- [ ] `R2-M07` `src/parsers/map/parser.ts`: Mark `PutBetween` placements with auto-span sentinel (`span: 0`) for mesh-derived length in renderer.
-- [ ] `R2-M08` `src/audit/auditor.ts`: Sync with `parser.ts` (use `getDataStartLineIndex`, Unicode `$var`, skip concatenated `+` paths cleanly).
-- [ ] `R2-M09` `src/route/alignment.ts`: Snap RK2 alignment integration to curvature/gradient event knots.
-- [ ] `R2-L01` `src/vfs/vfs.ts`: Record case-insensitive/NFC key collision warnings on `MemoryVfs`.
-- [ ] `R2-L02` `src/route/alignment.ts`: Use one-sided difference at secondary track endpoints in `sampleTrackPose`.
-- [ ] `R2-L03` `src/parsers/map/parser.ts`: Resolve omitted `Fog.Interpolate`/`CabIlluminance.Interpolate` args consistently.
-- [ ] `R2-L04` `src/parsers/map/types.ts` + `parser.ts`: Wire up or remove unused `skippedPutBetweenCount`.
-- [ ] `R2-L05` `src/audit/xHeader.ts`: Strip comments before scanning text `.x` templates.
-- [ ] `R2-L06` `src/parsers/map/lists.ts`: Unescape RFC-4180 doubled quotes `""` in `splitCsvRow`.
+- [x] `R2-M01` `src/vfs/vfs.ts`: Streaming `fflate.Unzip` size-cap enforcement during inflation.
+- [x] `R2-M02` `src/vfs/path.ts` + `src/vfs/vfs.ts`: Clamp/strip leading `..` path traversal segments.
+- [x] `R2-M03` `src/vfs/encoding.ts`: Prioritize UTF-8 BOM over stale `:shift_jis` header.
+- [x] `R2-M04` `src/parsers/map/expression.ts`: Handle escaped backslash `\\` before closing quote.
+- [x] `R2-M05` `src/parsers/map/parser.ts`: Unescape quoted literals in `evalStringOrRaw` and avoid corrupting unquoted filenames containing `+`.
+- [x] `R2-M06` `src/parsers/map/parser.ts`: Update `lastCurveRadius`/`lastCurveCant`/`lastGradient` in `Legacy.Curve`/`Legacy.Pitch`.
+- [x] `R2-M07` `src/parsers/map/parser.ts`: Mark `PutBetween` placements with auto-span sentinel (`span: 0`) for mesh-derived length in renderer.
+- [x] `R2-M08` `src/audit/auditor.ts`: Sync with `parser.ts` (use `getDataStartLineIndex`, Unicode `$var`, skip concatenated `+` paths cleanly).
+- [x] `R2-M09` `src/route/alignment.ts`: Snap RK2 alignment integration to curvature/gradient event knots.
+- [x] `R2-L01` `src/vfs/vfs.ts`: Record case-insensitive/NFC key collision warnings on `MemoryVfs`.
+- [x] `R2-L02` `src/route/alignment.ts`: Use one-sided difference at secondary track endpoints in `sampleTrackPose`.
+- [x] `R2-L03` `src/parsers/map/parser.ts`: Resolve omitted `Fog.Interpolate`/`CabIlluminance.Interpolate` args consistently.
+- [x] `R2-L04` `src/parsers/map/types.ts` + `parser.ts`: Wire up or remove unused `skippedPutBetweenCount`.
+- [x] `R2-L05` `src/audit/xHeader.ts`: Strip comments before scanning text `.x` templates.
+- [x] `R2-L06` `src/parsers/map/lists.ts`: Unescape RFC-4180 doubled quotes `""` in `splitCsvRow`.
 
 ## Phase 3A (PR #27) — Vehicle Parsers, Physics & Safety Systems (M:11, L:11 = 22 items)
 - [ ] `R2-M16` `src/sim/trainPhysics.ts` + `cabVibration.ts`: Guard `dt`, `gradientPermille`, `curvature`, `irregularity` with `Number.isFinite`.

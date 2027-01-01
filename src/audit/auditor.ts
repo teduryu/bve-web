@@ -7,6 +7,7 @@ import {
   type ParsedVehicleConfig,
 } from './scenarioParser.ts';
 import { inspectDirectXHeader, type DirectXFormat } from './xHeader.ts';
+import { getDataStartLineIndex } from '../parsers/map/lists.ts';
 
 export interface DiscoveredScenario {
   path: string;
@@ -341,7 +342,8 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
     }
 
     const lines = decoded.text.replace(/^\uFEFF/, '').split(/\r?\n/);
-    const body = stripMapComments(lines.slice(1).join('\n'));
+    const startLine = getDataStartLineIndex(lines);
+    const body = stripMapComments(lines.slice(startLine).join('\n'));
     const statements = splitMapStatementsAudit(body);
 
     for (const rawStmt of statements) {
@@ -371,8 +373,8 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
         continue;
       }
 
-      // Variable assignment: $foo = ...
-      if (/^\$[a-zA-Z0-9_]+\s*=/.test(stmt)) {
+      // Variable assignment: $foo = ... (including Unicode/Japanese names matching parser.ts)
+      if (/^\$[^\s()+\-*/%,;'"#$=]+\s*=/.test(stmt)) {
         mapSummary.variableDeclarations += 1;
         continue;
       }
@@ -393,14 +395,20 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
           mapSummary.hasPutBetween = true;
         }
 
-        // Check Load('...') references (skip dynamic $var expressions)
+        // Check Load('...') references (skip dynamic $var or '+' concatenated expressions)
         if (sub1?.toLowerCase() === 'load') {
-          const argMatch = /\(\s*['"]?([^'")]+?)['"]?\s*\)/.exec(stmt);
-          const rawTarget = argMatch?.[1]?.trim();
-          if (rawTarget && !rawTarget.startsWith('$') && !rawTarget.includes('$')) {
-            const listPath = resolveRelativePath(mapPath, rawTarget);
-            if (!vfs.has(listPath)) {
-              missingSet.add(listPath);
+          const innerMatch = /\(([^)]*)\)/.exec(stmt);
+          const innerArg = innerMatch?.[1]?.trim() ?? '';
+          const isDynamic =
+            innerArg.includes('$') ||
+            (innerArg.includes('+') && (innerArg.includes("'") || innerArg.includes('"')));
+          if (!isDynamic) {
+            const rawTarget = innerArg.replace(/^['"]|['"]$/g, '').trim();
+            if (rawTarget) {
+              const listPath = resolveRelativePath(mapPath, rawTarget);
+              if (!vfs.has(listPath)) {
+                missingSet.add(listPath);
+              }
             }
           }
         }

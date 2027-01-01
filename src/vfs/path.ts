@@ -16,11 +16,10 @@ export function normalizePath(input: string): string {
   for (const seg of segments) {
     if (!seg || seg === '.') continue;
     if (seg === '..') {
-      if (out.length > 0 && out[out.length - 1] !== '..') {
+      if (out.length > 0) {
         out.pop();
-      } else {
-        out.push('..');
       }
+      // Clamp traversal above VFS root instead of retaining leading `..`
     } else {
       out.push(seg);
     }

@@ -54,7 +54,9 @@ export function inspectDirectXHeader(bytes: Uint8Array): DirectXHeaderInfo {
   if (format === 'txt') {
     // Scan ASCII text for template keywords followed by optional name and `{`
     const slice = bytes.subarray(16, Math.min(bytes.length, 512 * 1024));
-    const text = new TextDecoder('latin1').decode(slice);
+    const rawText = new TextDecoder('latin1').decode(slice);
+    // Strip // and # line comments so commented-out templates are not counted
+    const text = rawText.replace(/(?:\/\/|#)[^\r\n]*/g, '');
     for (const tpl of KNOWN_TEMPLATES) {
       const re = new RegExp(`\\b${tpl}\\b\\s*[A-Za-z0-9_]*\\s*\\{`);
       if (re.test(text)) {

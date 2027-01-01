@@ -128,15 +128,26 @@ function evalStringOrRaw(raw: string | undefined, env: ExprEnv): string {
   if (!trimmed) return '';
 
   if (isSingleQuotedLiteral(trimmed)) {
-    return trimmed.slice(1, -1).trim();
+    const q = trimmed[0]!;
+    const inner = trimmed.slice(1, -1);
+    let unescaped = '';
+    for (let i = 0; i < inner.length; i++) {
+      if (inner[i] === '\\' && i + 1 < inner.length && (inner[i + 1] === q || inner[i + 1] === '\\')) {
+        unescaped += inner[i + 1]!;
+        i += 1;
+      } else {
+        unescaped += inner[i]!;
+      }
+    }
+    return unescaped.trim();
   }
 
-  if (
+  const hasExprMarkers =
     trimmed.startsWith('$') ||
     trimmed.startsWith("'") ||
     trimmed.startsWith('"') ||
-    trimmed.includes('+')
-  ) {
+    (trimmed.includes('+') && (trimmed.includes("'") || trimmed.includes('"') || trimmed.includes('$')));
+  if (hasExprMarkers) {
     return String(evaluateMapExpr(trimmed, env)).trim();
   }
 
@@ -411,6 +422,10 @@ export async function parseRouteMapFromVfs(
               span: evalNumArg(rawArgs, 2, env, 0),
             });
           } else if (sub1 === 'putbetween') {
+            if (!rawKey || rawArgs.length < 2) {
+              skippedPutBetweenCount += 1;
+              continue;
+            }
             const trackKey1 = normalizeTrackKey(evalStringOrRaw(rawArgs[0], env) || '0');
             const trackKey2 = normalizeTrackKey(evalStringOrRaw(rawArgs[1], env) || '0');
             const flag = Math.trunc(evalNumArg(rawArgs, 2, env, 0));
@@ -425,7 +440,7 @@ export async function parseRouteMapFromVfs(
               ry: 0,
               rz: 0,
               tilt: flag === 1 ? 0 : 1,
-              span: 25,
+              span: 0, // Auto-span sentinel: derived from loaded mesh Z-length in renderer (fallback 25m)
               putBetweenTrackKey2: trackKey2,
               putBetweenFlag: flag,
             });
@@ -554,17 +569,23 @@ export async function parseRouteMapFromVfs(
         // Legacy.* (BVE5 compatibility: Legacy.Curve, Legacy.Pitch, Legacy.Fog)
         if (root === 'legacy') {
           if (sub1 === 'curve') {
+            const radius = evalNumArg(rawArgs, 0, env, 0);
+            const cant = evalNumArg(rawArgs, 1, env, 0);
+            lastCurveRadius = radius;
+            lastCurveCant = cant;
             curves.push({
               distance: d,
               kind: 'legacy',
-              radius: evalNumArg(rawArgs, 0, env, 0),
-              cant: evalNumArg(rawArgs, 1, env, 0),
+              radius,
+              cant,
             });
           } else if (sub1 === 'pitch') {
+            const gradient = evalNumArg(rawArgs, 0, env, 0);
+            lastGradient = gradient;
             gradients.push({
               distance: d,
               kind: 'legacy',
-              gradient: evalNumArg(rawArgs, 0, env, 0),
+              gradient,
             });
           } else if (sub1 === 'fog') {
             const start = evalNumArg(rawArgs, 0, env, 0);
@@ -693,14 +714,13 @@ export async function parseRouteMapFromVfs(
         }
 
         if (root === 'fog' && sub1 === 'interpolate') {
-          const prevFog = fogs.length > 0 ? fogs[fogs.length - 1] : undefined;
           fogs.push({
             distance: d,
             kind: 'exp',
-            density: rawArgs.length > 0 ? evalNumArg(rawArgs, 0, env, 0.0005) : (prevFog?.density ?? 0.0005),
-            r: rawArgs.length > 1 ? evalNumArg(rawArgs, 1, env, 0.78) : (prevFog?.r ?? 0.78),
-            g: rawArgs.length > 2 ? evalNumArg(rawArgs, 2, env, 0.85) : (prevFog?.g ?? 0.85),
-            b: rawArgs.length > 3 ? evalNumArg(rawArgs, 3, env, 0.92) : (prevFog?.b ?? 0.92),
+            density: rawArgs.length > 0 ? evalNumArg(rawArgs, 0, env, 0.0005) : Number.NaN,
+            r: rawArgs.length > 1 ? evalNumArg(rawArgs, 1, env, 0.78) : Number.NaN,
+            g: rawArgs.length > 2 ? evalNumArg(rawArgs, 2, env, 0.85) : Number.NaN,
+            b: rawArgs.length > 3 ? evalNumArg(rawArgs, 3, env, 0.92) : Number.NaN,
           });
           continue;
         }
@@ -719,10 +739,9 @@ export async function parseRouteMapFromVfs(
               interpolate: false,
             });
           } else if (sub1 === 'interpolate') {
-            const prevVal = cabIlluminances.length > 0 ? cabIlluminances[cabIlluminances.length - 1]!.value : 1;
             cabIlluminances.push({
               distance: d,
-              value: rawArgs.length > 0 ? evalNumArg(rawArgs, 0, env, prevVal) : prevVal,
+              value: rawArgs.length > 0 ? evalNumArg(rawArgs, 0, env, Number.NaN) : Number.NaN,
               interpolate: true,
             });
           }
@@ -1026,11 +1045,26 @@ export async function parseRouteMapFromVfs(
   trackOffsets.sort((a, b) => a.distance - b.distance);
   stationStops.sort((a, b) => a.distance - b.distance);
   fogs.sort((a, b) => a.distance - b.distance);
+  // Resolve omitted Fog.Interpolate parameters in distance order
+  let lastFog = { density: 0.0005, r: 0.78, g: 0.85, b: 0.92 };
+  for (const f of fogs) {
+    if (!Number.isFinite(f.density)) f.density = lastFog.density;
+    if (!Number.isFinite(f.r)) f.r = lastFog.r;
+    if (!Number.isFinite(f.g)) f.g = lastFog.g;
+    if (!Number.isFinite(f.b)) f.b = lastFog.b;
+    lastFog = { density: f.density, r: f.r, g: f.g, b: f.b };
+  }
   lightAmbients.sort((a, b) => a.distance - b.distance);
   lightDiffuses.sort((a, b) => a.distance - b.distance);
   lightDirections.sort((a, b) => a.distance - b.distance);
   backgrounds.sort((a, b) => a.distance - b.distance);
   cabIlluminances.sort((a, b) => a.distance - b.distance);
+  // Resolve omitted CabIlluminance.Interpolate values in distance order
+  let lastCabIllum = 1;
+  for (const c of cabIlluminances) {
+    if (!Number.isFinite(c.value)) c.value = lastCabIllum;
+    lastCabIllum = c.value;
+  }
   jointNoises.sort((a, b) => a.distance - b.distance);
   adhesions.sort((a, b) => a.distance - b.distance);
   irregularities.sort((a, b) => a.distance - b.distance);

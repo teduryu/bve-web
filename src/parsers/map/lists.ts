@@ -59,6 +59,11 @@ function splitCsvRow(line: string): string[] {
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!;
     if (ch === '"') {
+      if (inQuote && line[i + 1] === '"') {
+        current += '"';
+        i += 1;
+        continue;
+      }
       inQuote = !inQuote;
       continue;
     }
