@@ -35,6 +35,7 @@ import {
 import type { VirtualFileSystem } from '../vfs/index.ts';
 import { CabPanelRenderer } from './cabPanelRenderer.ts';
 import {
+  aiCarToThreeMatrix,
   deformPutBetweenVertex,
   placementToThreeMatrix,
   resolveSignalAspectStructureKey,
@@ -719,20 +720,12 @@ export class RouteViewer3D {
         this.activeAiCars.set(car.instanceKey, entry);
       }
 
-      const pose = this.alignment.sampleTrackChordPose(car.trackKey, car.distanceM, car.span);
-      const worldMat = placementToThreeMatrix(pose, {
-        distance: car.distanceM,
-        structureKey: car.structureKey,
-        trackKey: car.trackKey,
-        x: 0,
-        y: 0,
-        z: 0,
-        rx: 0,
-        ry: car.direction < 0 ? 180 : 0,
-        rz: 0,
-        tilt: 3,
-        span: car.span,
-      });
+      const p0 = this.alignment.sampleTrackPose(car.trackKey, car.distanceM);
+      const p1 = this.alignment.sampleTrackPose(
+        car.trackKey,
+        car.distanceM + car.span * car.direction,
+      );
+      const worldMat = aiCarToThreeMatrix(p0, p1, car.direction, car.zOffsetM);
       entry.object.matrix.copy(worldMat);
       entry.object.matrixWorldNeedsUpdate = true;
     }
@@ -1066,6 +1059,7 @@ export class RouteViewer3D {
           telemetry.distanceM,
           telemetry.speedKmh,
           telemetry.doorsClosed,
+          sigRes?.currentAspect ?? null,
         );
         if (stActions.requestDoorsOpen) {
           this.physics.setDoorsOpen(true);

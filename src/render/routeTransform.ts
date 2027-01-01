@@ -77,6 +77,57 @@ export function placementToThreeMatrix(
 }
 
 /**
+ * Computes the Three.js world transform matrix for an AI train car (`R-10`),
+ * using a direction-aware track chord `[distanceM -> distanceM + span * direction]`
+ * and applying the car's longitudinal `zOffsetM` along its own travel axis.
+ */
+export function aiCarToThreeMatrix(
+  p0: TrackPose,
+  p1: TrackPose,
+  direction: 1 | -1,
+  zOffsetM: number,
+  target = new THREE.Matrix4(),
+): THREE.Matrix4 {
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const dz = p1.z - p0.z;
+  const horiz = Math.hypot(dx, dz);
+
+  const headingPose: TrackPose =
+    horiz >= 1e-5
+      ? {
+          ...p0,
+          yaw: Math.atan2(dx, dz),
+          pitch: Math.atan2(dy, horiz),
+          roll: p0.roll * direction,
+        }
+      : {
+          ...p0,
+          yaw: direction < 0 ? p0.yaw + Math.PI : p0.yaw,
+          pitch: p0.pitch * direction,
+          roll: p0.roll * direction,
+        };
+
+  return placementToThreeMatrix(
+    headingPose,
+    {
+      distance: 0,
+      structureKey: '',
+      trackKey: '0',
+      x: 0,
+      y: 0,
+      z: zOffsetM,
+      rx: 0,
+      ry: 0,
+      rz: 0,
+      tilt: 3,
+      span: 0,
+    },
+    target,
+  );
+}
+
+/**
  * Converts a BVE left-handed world position `(x, y, z)` to Three.js right-handed `(x, y, -z)`.
  */
 export function bvePositionToThree(pose: Pick<TrackPose, 'x' | 'y' | 'z'>): THREE.Vector3 {

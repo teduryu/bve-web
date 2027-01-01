@@ -147,8 +147,20 @@ export function parseStationListText(text: string): Map<string, StationListEntry
     const defaultTimeSec = parseBveTimeToSec(cols[5]);
     const sigNum = Number(cols[6]);
     const signalFlag = Number.isFinite(sigNum) ? Math.trunc(sigNum) : 0;
+    const alightRaw = cols[7]?.trim() ?? '';
+    const alightNum = alightRaw !== '' ? Number(alightRaw) : NaN;
+    const alightingTimeSec = Number.isFinite(alightNum) && alightNum >= 0 ? alightNum : 0;
+    const passRaw = cols[8]?.trim() ?? '';
+    const passNum = passRaw !== '' ? Number(passRaw) : NaN;
+    const passengers = Number.isFinite(passNum) && passNum >= 0 ? passNum : 0;
     const arrivalSoundKey = cols[9]?.trim() ? cols[9].trim().toLowerCase() : null;
     const departureSoundKey = cols[10]?.trim() ? cols[10].trim().toLowerCase() : null;
+    const reopenRaw = cols[11]?.trim() ?? '';
+    const reopenNum = reopenRaw !== '' ? Number(reopenRaw) : NaN;
+    const doorReopenProb = Number.isFinite(reopenNum) ? Math.max(0, Math.min(1, reopenNum)) : 0;
+    const stuckRaw = cols[12]?.trim() ?? '';
+    const stuckNum = stuckRaw !== '' ? Number(stuckRaw) : NaN;
+    const stuckInDoorProb = Number.isFinite(stuckNum) ? Math.max(0, Math.min(1, stuckNum)) : 0;
 
     map.set(key.toLowerCase(), {
       key,
@@ -159,8 +171,12 @@ export function parseStationListText(text: string): Map<string, StationListEntry
       stoppageTimeSec,
       defaultTimeSec,
       signalFlag,
+      alightingTimeSec,
+      passengers,
       arrivalSoundKey,
       departureSoundKey,
+      doorReopenProb,
+      stuckInDoorProb,
     });
   }
 
@@ -181,7 +197,7 @@ export function parseAiTrainFileText(text: string): AiTrainCar[] {
       cars.push({
         structureKey: cur.structureKey.toLowerCase(),
         distance: cur.distance ?? 0,
-        z: cur.z ?? 20,
+        z: cur.z ?? 0,
         span: cur.span ?? 20,
       });
     }
@@ -203,9 +219,16 @@ export function parseAiTrainFileText(text: string): AiTrainCar[] {
     const k = raw.slice(0, eq).trim().toLowerCase();
     const v = raw.slice(eq + 1).trim();
     if (k === 'key') cur.structureKey = v;
-    else if (k === 'distance') cur.distance = Number(v) || 0;
-    else if (k === 'z') cur.z = Number(v) || 20;
-    else if (k === 'span') cur.span = Number(v) || 20;
+    else if (k === 'distance') {
+      const n = Number(v);
+      if (Number.isFinite(n)) cur.distance = n;
+    } else if (k === 'z') {
+      const n = Number(v);
+      if (Number.isFinite(n)) cur.z = n;
+    } else if (k === 'span') {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) cur.span = n;
+    }
   }
   if (inStructure) flush();
 

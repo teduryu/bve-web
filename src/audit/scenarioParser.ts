@@ -57,6 +57,36 @@ export function parseWeightedPaths(value: string): WeightedPath[] {
     });
 }
 
+/**
+ * Selects a `WeightedPath` entry using BVE scenario `*weight |` weighted randomization.
+ * Accepts an optional `rng` (`[0, 1)`) for deterministic testing.
+ */
+export function selectWeightedPath(
+  paths: readonly WeightedPath[],
+  rng: () => number = Math.random,
+): WeightedPath | null {
+  if (paths.length === 0) return null;
+  if (paths.length === 1) return paths[0]!;
+
+  let totalWeight = 0;
+  for (const entry of paths) {
+    if (Number.isFinite(entry.weight) && entry.weight > 0) {
+      totalWeight += entry.weight;
+    }
+  }
+  if (totalWeight <= 0) return paths[0]!;
+
+  const u = Math.max(0, Math.min(0.999999999999, rng()));
+  let threshold = u * totalWeight;
+  for (const entry of paths) {
+    const w = Number.isFinite(entry.weight) && entry.weight > 0 ? entry.weight : 0;
+    if (w <= 0) continue;
+    threshold -= w;
+    if (threshold < 0) return entry;
+  }
+  return paths[paths.length - 1]!;
+}
+
 export function isScenarioHeader(text: string): boolean {
   const firstLine = text.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
   return /^bvets\s+scenario\s+/i.test(firstLine);

@@ -39,7 +39,10 @@ export {
   type AiTrainPhase,
 } from './aiTrainManager.ts';
 export {
+  computeEffectiveMinDwellSec,
   StationController,
+  type StationControllerOptions,
+  type StationDoorEvent,
   type StationHudSnapshot,
   type StationPhase,
   type StationStepActions,

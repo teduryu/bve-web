@@ -19,6 +19,7 @@ export {
 } from './xMeshBuilder.ts';
 export { XPreviewViewport, type PreviewLoadSummary } from './xPreviewViewport.ts';
 export {
+  aiCarToThreeMatrix,
   bvePositionToThree,
   deformPutBetweenVertex,
   placementToThreeMatrix,

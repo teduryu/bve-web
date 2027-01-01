@@ -24,12 +24,20 @@ export interface StationListEntry {
   stoppageTimeSec: number;
   /** Default/initial clock time in seconds since midnight, if provided */
   defaultTimeSec: number | null;
-  /** BVE signalFlag (0/1) */
+  /** BVE signalFlag (0 = normal, 1 = hold departure while departure signal is red) */
   signalFlag: number;
+  /** Minimum alighting time in seconds (Station List col 7) */
+  alightingTimeSec: number;
+  /** Passenger boarding factor (Station List col 8, typically 0..1+) */
+  passengers: number;
   /** Optional route sound key played on arrival */
   arrivalSoundKey: string | null;
   /** Optional route sound key played before departure */
   departureSoundKey: string | null;
+  /** Probability [0..1] of door reopening before departure (Station List col 11) */
+  doorReopenProb: number;
+  /** Probability [0..1] of passenger/object stuck in door delay (Station List col 12) */
+  stuckInDoorProb: number;
 }
 
 export interface CurveEvent {
@@ -114,8 +122,18 @@ export interface StationStop {
   departureTimeSec: number | null;
   stoppageTimeSec: number;
   defaultTimeSec: number | null;
+  /** BVE signalFlag (1 = hold departure on red departure signal) */
+  signalFlag?: number;
+  /** Minimum alighting time in seconds */
+  alightingTimeSec?: number;
+  /** Passenger boarding factor */
+  passengers?: number;
   arrivalSoundKey: string | null;
   departureSoundKey: string | null;
+  /** Probability [0..1] of door reopening before departure */
+  doorReopenProb?: number;
+  /** Probability [0..1] of stuck-in-door delay before departure */
+  stuckInDoorProb?: number;
 }
 
 export interface SectionEvent {
