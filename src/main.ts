@@ -664,7 +664,7 @@ btnDoors.addEventListener('click', () => {
 });
 
 btnHorn.addEventListener('click', () => {
-  routeViewer?.audioEngine.playHorn('primary');
+  routeViewer?.blowHornOnce('primary');
 });
 
 btnAudioMute.addEventListener('click', () => {
@@ -733,7 +733,9 @@ window.addEventListener('keydown', (e) => {
       break;
     case 'horn':
       routeViewer.audioEngine.unlock();
-      routeViewer.audioEngine.playHorn(action.hornType);
+      if (!e.repeat) {
+        routeViewer.startHorn(action.hornType);
+      }
       break;
     case 'ats_key':
       routeViewer.audioEngine.unlock();
@@ -763,6 +765,8 @@ window.addEventListener('keyup', (e) => {
   const action = mapKeyboardEventToBveAction(e);
   if (action?.kind === 'ats_key') {
     routeViewer.releaseAtsKey(action.key);
+  } else if (action?.kind === 'horn') {
+    routeViewer.stopHorn(action.hornType);
   }
 });
 
@@ -804,10 +808,11 @@ function pollGamepad(): void {
         else routeViewer.releaseAtsKey(AtsKey.B1);
         prevGpReset = mapped.atsResetPressed;
       }
-      if (mapped.hornPressed && !prevGpHorn) {
-        routeViewer.audioEngine.playHorn('primary');
+      if (mapped.hornPressed !== prevGpHorn) {
+        if (mapped.hornPressed) routeViewer.startHorn('primary');
+        else routeViewer.stopHorn('primary');
+        prevGpHorn = mapped.hornPressed;
       }
-      prevGpHorn = mapped.hornPressed;
       if (mapped.doorTogglePressed && !prevGpDoor) {
         routeViewer.trainPhysics.toggleDoors();
         routeViewer.notifyPhysicsChanged();

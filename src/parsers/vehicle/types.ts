@@ -272,14 +272,31 @@ export interface VehicleSoundConfig {
   motor: Map<number, string>;
   run: Map<number, string>;
   flange: Map<number, string>;
+  switch: Map<number, string>;
   ats: Map<number, string>;
-  horn: { primary?: string; secondary?: string; music?: string };
-  brake: { bcReleaseHigh?: string; bcRelease?: string; bcReleaseFull?: string };
+  horn: {
+    primary?: string;
+    primaryLoop?: string;
+    primaryRelease?: string;
+    secondary?: string;
+    secondaryLoop?: string;
+    secondaryRelease?: string;
+    music?: string;
+  };
+  brake: {
+    bcReleaseHigh?: string;
+    bcRelease?: string;
+    bcReleaseFull?: string;
+    emergency?: string;
+  };
   brakeHandle: { min?: string; release?: string; apply?: string; max?: string };
   masterController: { min?: string; down?: string; up?: string; max?: string };
   reverser: { on?: string; off?: string };
   compressor: { attack?: string; loop?: string; release?: string };
   door: { openLeft?: string; openRight?: string; closeLeft?: string; closeRight?: string };
+  others: { noise?: string; shoe?: string };
+  airSpring: { airHigh?: string; airLow?: string };
+  breaker: { on?: string; off?: string };
 }
 
 export interface MotorNoiseChannelPoint {
