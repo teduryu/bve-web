@@ -56,6 +56,8 @@ function detectImageAlphaMode(image: HTMLImageElement | ImageBitmap, ext: string
     canvas.height = sh;
     const ctx = canvas.getContext('2d');
     if (!ctx) return 'opaque';
+    // Disable bilinear smoothing so binary cutout edges (a=0/255) are not blurred into semi-transparent pixels
+    ctx.imageSmoothingEnabled = false;
     ctx.drawImage(image, 0, 0, sw, sh);
     const data = ctx.getImageData(0, 0, sw, sh).data;
     return classifyTextureAlpha(data);

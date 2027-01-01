@@ -32,10 +32,14 @@ function parseBool(raw: string | undefined, fallback = false): boolean {
   return fallback;
 }
 
-function normalizeColor(raw: string): string {
+function normalizeOptionalColor(raw: string): string | null {
   const clean = raw.trim().replace(/^#/, '');
   if (/^[0-9a-fA-F]{6}$/.test(clean)) return `#${clean}`;
-  return '#e2e8f0';
+  return null;
+}
+
+function normalizeColor(raw: string, fallback = '#e2e8f0'): string {
+  return normalizeOptionalColor(raw) ?? fallback;
 }
 
 function resolveImg(panelPath: string, rel: string): string | null {
@@ -105,7 +109,7 @@ export function parsePanelText(text: string, panelPath: string): PanelConfig {
       if (currentProps.perspective) base.perspective = parseNum(currentProps.perspective, 1.0);
       if (currentProps.daytimeimage) base.daytimeImage = resolveImg(panelPath, currentProps.daytimeimage);
       if (currentProps.nighttimeimage) base.nighttimeImage = resolveImg(panelPath, currentProps.nighttimeimage);
-      if (currentProps.transparentcolor) base.transparentColor = normalizeColor(currentProps.transparentcolor);
+      if (currentProps.transparentcolor) base.transparentColor = normalizeOptionalColor(currentProps.transparentcolor);
     } else if (section === 'pilotlamp') {
       const [x, y] = parsePair(currentProps.location ?? '0,0', 0, 0);
       const lamp: PanelPilotLamp = {
@@ -115,7 +119,7 @@ export function parsePanelText(text: string, panelPath: string): PanelConfig {
         y,
         daytimeImage: currentProps.daytimeimage ? resolveImg(panelPath, currentProps.daytimeimage) : null,
         nighttimeImage: currentProps.nighttimeimage ? resolveImg(panelPath, currentProps.nighttimeimage) : null,
-        transparentColor: currentProps.transparentcolor ? normalizeColor(currentProps.transparentcolor) : null,
+        transparentColor: currentProps.transparentcolor ? normalizeOptionalColor(currentProps.transparentcolor) : null,
         layer: Math.trunc(parseNum(currentProps.layer ?? '0', 0)),
       };
       elements.push(lamp);
@@ -143,10 +147,10 @@ export function parsePanelText(text: string, panelPath: string): PanelConfig {
         stopPin: parseBool(currentProps.stoppin, false),
         backstop: parseBool(currentProps.backstop, false),
         tiltDeg: parseNum(currentProps.tilt ?? '0', 0),
-        color: currentProps.color ? normalizeColor(currentProps.color) : '#f8fafc',
+        color: currentProps.color ? normalizeColor(currentProps.color, '#f8fafc') : '#f8fafc',
         daytimeImage: currentProps.daytimeimage ? resolveImg(panelPath, currentProps.daytimeimage) : null,
         nighttimeImage: currentProps.nighttimeimage ? resolveImg(panelPath, currentProps.nighttimeimage) : null,
-        transparentColor: currentProps.transparentcolor ? normalizeColor(currentProps.transparentcolor) : null,
+        transparentColor: currentProps.transparentcolor ? normalizeOptionalColor(currentProps.transparentcolor) : null,
         layer: Math.trunc(parseNum(currentProps.layer ?? '0', 0)),
       };
       elements.push(needle);
@@ -160,7 +164,7 @@ export function parsePanelText(text: string, panelPath: string): PanelConfig {
         interval: Math.max(1, parseNum(currentProps.interval ?? '24', 24)),
         daytimeImage: currentProps.daytimeimage ? resolveImg(panelPath, currentProps.daytimeimage) : null,
         nighttimeImage: currentProps.nighttimeimage ? resolveImg(panelPath, currentProps.nighttimeimage) : null,
-        transparentColor: currentProps.transparentcolor ? normalizeColor(currentProps.transparentcolor) : null,
+        transparentColor: currentProps.transparentcolor ? normalizeOptionalColor(currentProps.transparentcolor) : null,
         layer: Math.trunc(parseNum(currentProps.layer ?? '0', 0)),
       };
       elements.push(dig);
@@ -177,7 +181,7 @@ export function parsePanelText(text: string, panelPath: string): PanelConfig {
         minimum: parseNum(currentProps.minimum ?? '0', 0),
         maximum: parseNum(currentProps.maximum ?? '120', 120),
         step: Math.max(0.1, parseNum(currentProps.step ?? '2', 2)),
-        color: currentProps.color ? normalizeColor(currentProps.color) : '#38bdf8',
+        color: currentProps.color ? normalizeColor(currentProps.color, '#38bdf8') : '#38bdf8',
         layer: Math.trunc(parseNum(currentProps.layer ?? '0', 0)),
       };
       elements.push(gauge);
@@ -191,7 +195,7 @@ export function parsePanelText(text: string, panelPath: string): PanelConfig {
         height: Math.max(32, parseNum(currentProps.height ?? '240', 240)),
         daytimeImage: currentProps.daytimeimage ? resolveImg(panelPath, currentProps.daytimeimage) : null,
         nighttimeImage: currentProps.nighttimeimage ? resolveImg(panelPath, currentProps.nighttimeimage) : null,
-        transparentColor: currentProps.transparentcolor ? normalizeColor(currentProps.transparentcolor) : null,
+        transparentColor: currentProps.transparentcolor ? normalizeOptionalColor(currentProps.transparentcolor) : null,
         layer: Math.trunc(parseNum(currentProps.layer ?? '0', 0)),
       };
       elements.push(tt);
@@ -202,9 +206,10 @@ export function parsePanelText(text: string, panelPath: string): PanelConfig {
     const raw = lines[i]!.trim();
     if (!raw || raw.startsWith(';') || raw.startsWith('#')) continue;
 
-    if (raw.startsWith('[') && raw.endsWith(']')) {
+    const headerCandidate = (raw.split(';')[0] ?? '').split('#')[0]!.trim();
+    if (headerCandidate.startsWith('[') && headerCandidate.endsWith(']')) {
       flushSection();
-      section = raw.slice(1, -1).trim().toLowerCase();
+      section = headerCandidate.slice(1, -1).trim().toLowerCase();
       currentProps = {};
       continue;
     }

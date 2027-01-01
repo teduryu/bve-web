@@ -71,7 +71,8 @@ function tokenizeExpr(src: string): ExprTok[] {
 
     if (ch === '$') {
       let end = i + 1;
-      while (end < len && /[a-zA-Z0-9_]/.test(src[end]!)) end += 1;
+      // Support Unicode / Japanese BVE variable names (e.g. $距離, $速度) in addition to ASCII
+      while (end < len && !/[\s()+\-*/%,;'"#$=]/.test(src[end]!)) end += 1;
       tokens.push({ kind: 'var', value: src.slice(i + 1, end).toLowerCase() });
       i = end;
       continue;
@@ -278,6 +279,15 @@ export function evaluateMapExpr(src: string, env: ExprEnv): ExprValue {
   return parseAddSub();
 }
 
+/** Returns true iff `str[quoteIdx]` is preceded by an odd number of backslashes. */
+export function isEscapedQuote(str: string, quoteIdx: number): boolean {
+  let backslashes = 0;
+  for (let j = quoteIdx - 1; j >= 0 && str[j] === '\\'; j--) {
+    backslashes += 1;
+  }
+  return (backslashes & 1) === 1;
+}
+
 /**
  * Splits a comma-separated argument list while respecting quotes and nested parentheses.
  */
@@ -291,7 +301,7 @@ export function splitMapArgs(argsRaw: string): string[] {
     const ch = argsRaw[i]!;
     if (quote) {
       current += ch;
-      if (ch === quote && argsRaw[i - 1] !== '\\') {
+      if (ch === quote && !isEscapedQuote(argsRaw, i)) {
         quote = null;
       }
       continue;

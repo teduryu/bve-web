@@ -127,6 +127,9 @@ function setAuditControlsDisabled(disabled: boolean): void {
 }
 
 function setActiveTab(tab: 'route' | 'audit'): void {
+  if (tab !== 'route') {
+    releaseAllHeldInputs();
+  }
   activeTab = tab;
   tabRoute.classList.toggle('active', tab === 'route');
   tabRoute.setAttribute('aria-selected', String(tab === 'route'));
@@ -142,6 +145,9 @@ function setActiveTab(tab: 'route' | 'audit'): void {
 }
 
 function setControlModeUI(mode: RouteControlMode): void {
+  if (mode !== 'drive') {
+    releaseAllHeldInputs();
+  }
   controlMode = mode;
   btnModeDrive.classList.toggle('primary', mode === 'drive');
   btnModeFly.classList.toggle('primary', mode === 'flythrough');
@@ -687,6 +693,27 @@ window.addEventListener('pointerdown', () => {
 }, { passive: true });
 
 // A-10: BVE5-compliant keyboard controls (Space=AtsKey.S, 2-0=D..L, F1-F4, keyUp forwarding) & Gamepad
+const heldAtsKeys = new Set<AtsKey>();
+const heldHorns = new Set<'primary' | 'secondary' | 'music'>();
+
+function releaseAllHeldInputs(): void {
+  if (routeViewer) {
+    for (const key of heldAtsKeys) {
+      routeViewer.releaseAtsKey(key);
+    }
+    for (const horn of heldHorns) {
+      routeViewer.stopHorn(horn);
+    }
+  }
+  heldAtsKeys.clear();
+  heldHorns.clear();
+}
+
+window.addEventListener('blur', releaseAllHeldInputs);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) releaseAllHeldInputs();
+});
+
 window.addEventListener('keydown', (e) => {
   if (!routeViewer || activeTab !== 'route' || controlMode !== 'drive') return;
   const tag = (e.target as HTMLElement | null)?.tagName;
@@ -734,11 +761,13 @@ window.addEventListener('keydown', (e) => {
     case 'horn':
       routeViewer.audioEngine.unlock();
       if (!e.repeat) {
+        heldHorns.add(action.hornType);
         routeViewer.startHorn(action.hornType);
       }
       break;
     case 'ats_key':
       routeViewer.audioEngine.unlock();
+      heldAtsKeys.add(action.key);
       routeViewer.pressAtsKey(action.key);
       break;
     case 'toggle_timetable':
@@ -761,11 +790,13 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('keyup', (e) => {
-  if (!routeViewer || activeTab !== 'route' || controlMode !== 'drive') return;
+  if (!routeViewer) return;
   const action = mapKeyboardEventToBveAction(e);
-  if (action?.kind === 'ats_key') {
+  if (action?.kind === 'ats_key' && (heldAtsKeys.has(action.key) || (activeTab === 'route' && controlMode === 'drive'))) {
+    heldAtsKeys.delete(action.key);
     routeViewer.releaseAtsKey(action.key);
-  } else if (action?.kind === 'horn') {
+  } else if (action?.kind === 'horn' && (heldHorns.has(action.hornType) || (activeTab === 'route' && controlMode === 'drive'))) {
+    heldHorns.delete(action.hornType);
     routeViewer.stopHorn(action.hornType);
   }
 });

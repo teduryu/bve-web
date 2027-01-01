@@ -114,6 +114,7 @@ export class RouteViewer3D {
   private readonly audio = new TrainAudioEngine();
 
   private vfs: VirtualFileSystem | null = null;
+  private routeGeneration = 0;
   private textureLoader: VfsTextureLoader | null = null;
   private routeMap: ParsedRouteMap | null = null;
   private envSampler: RouteEnvironmentSampler | null = null;
@@ -510,16 +511,17 @@ export class RouteViewer3D {
     this.pendingLoads.add(structureKey);
     const activeVfs = this.vfs;
     const activeLoader = this.textureLoader;
+    const gen = this.routeGeneration;
 
     try {
       const bytes = await activeVfs.readBytes(entry.filePath);
-      if (this.disposed || this.vfs !== activeVfs) return;
+      if (this.disposed || this.routeGeneration !== gen || this.vfs !== activeVfs) return;
       const ir = parseDirectXText(bytes);
       const built = await buildThreeGroupFromDirectX(ir, {
         modelPath: entry.filePath,
         textureLoader: activeLoader,
       });
-      if (this.disposed || this.vfs !== activeVfs) {
+      if (this.disposed || this.routeGeneration !== gen || this.vfs !== activeVfs) {
         built.dispose();
         return;
       }
@@ -529,11 +531,13 @@ export class RouteViewer3D {
       }
       this.updateStreamingWindow();
     } catch {
-      if (this.vfs === activeVfs) {
+      if (!this.disposed && this.routeGeneration === gen && this.vfs === activeVfs) {
         this.modelCache.set(structureKey, null);
       }
     } finally {
-      this.pendingLoads.delete(structureKey);
+      if (this.routeGeneration === gen) {
+        this.pendingLoads.delete(structureKey);
+      }
     }
   }
 
@@ -1162,6 +1166,7 @@ export class RouteViewer3D {
   };
 
   clearRoute(): void {
+    this.routeGeneration += 1;
     this.playing = false;
     this.cabVibration.reset();
     this.lastCabVib = { offsetX: 0, offsetY: 0, pitchRad: 0, rollRad: 0 };

@@ -262,9 +262,19 @@ export class TrainAudioEngine {
   private flangeVoice: LoopingVoice | null = null;
   private activeFlangeIndex = -1;
   private flangeVoiceGen = 0;
+  private compressorAttackVoice: LoopingVoice | null = null;
   private compressorVoice: LoopingVoice | null = null;
   private compressorWasRunning = false;
   private compressorGen = 0;
+
+  // [Others] ambient cab noise & brake-shoe rub loops + [AirSpring] cooldown
+  private othersNoiseVoice: LoopingVoice | null = null;
+  private othersNoiseGen = 0;
+  private othersNoiseLoading = false;
+  private shoeVoice: LoopingVoice | null = null;
+  private shoeVoiceGen = 0;
+  private shoeVoiceLoading = false;
+  private lastAirSpringTimeSec = -10;
 
   // Hold-loop horn voices
   private readonly activeHorns = new Map<HornKind, LoopingVoice>();
@@ -274,7 +284,7 @@ export class TrainAudioEngine {
   private readonly atsVoices = new Map<number, LoopingVoice>();
   private readonly atsVoiceGen = new Map<number, number>();
   private readonly atsTargetGain = new Map<number, number>();
-  private readonly loadingAtsSounds = new Set<number>();
+  private readonly loadingAtsSounds = new Map<number, number>();
 
   // Route 3D voices (keyed by placement index) and AI train [sound3d] voices
   private readonly active3D = new Map<number, ActiveSound3DVoice>();
@@ -345,6 +355,9 @@ export class TrainAudioEngine {
 
   setRoute(vfs: VirtualFileSystem | null, map: ParsedRouteMap | null): void {
     this.stopAll3D();
+    if (vfs !== this.vfs) {
+      this.cache.clear();
+    }
     this.vfs = vfs;
     this.routeMap = map;
     this.prevDistanceM = null;
@@ -352,7 +365,10 @@ export class TrainAudioEngine {
 
   setVehicle(vfs: VirtualFileSystem | null, spec: LoadedVehicleSpec | null): void {
     this.stopAllVehicleLoops();
-    if (vfs) this.vfs = vfs;
+    if (vfs && vfs !== this.vfs) {
+      this.cache.clear();
+      this.vfs = vfs;
+    }
     this.vehicleSound = spec?.sound ?? null;
     this.motorNoise = spec?.motorNoise ?? null;
     this.maxBcKpa = spec ? spec.parameters.maxBcPressurePa / 1000 : 300;
@@ -487,8 +503,9 @@ export class TrainAudioEngine {
     // 2. MotorNoise (VVVF / traction & regen)
     this.updateMotorNoise(telemetry, speedKmh, now);
 
-    // 3. RollingNoise & FlangeNoise
+    // 3. RollingNoise, FlangeNoise, [Others] (Noise/Shoe) & [AirSpring]
     this.updateRollingAndFlange(telemetry, pose, speedKmh, now);
+    this.updateOthersAndAirSpring(telemetry, speedKmh, now);
 
     // 4. Route distance triggers (Sound[key].Play(), JointNoise.Play()) & Sound3D spatial streaming
     this.updateRouteTriggers(telemetry, speedKmh);
@@ -572,6 +589,8 @@ export class TrainAudioEngine {
     } else if (!mrRising && this.compressorWasRunning) {
       this.compressorWasRunning = false;
       this.compressorGen += 1;
+      this.fadeOutAndStopVoice(this.compressorAttackVoice, 0.03);
+      this.compressorAttackVoice = null;
       this.fadeOutAndStopVoice(this.compressorVoice, 0.04);
       this.compressorVoice = null;
       if (snd.compressor.release) void this.playOneShot(snd.compressor.release, 0.45);
@@ -585,31 +604,45 @@ export class TrainAudioEngine {
   ): Promise<void> {
     if (!this.ctx || !this.masterGain || !this.vfs || !this.compressorWasRunning) return;
 
-    let loopDelaySec = 0;
-    if (attackPath) {
-      const atkBuf = await this.cache.getOrLoad(this.ctx, this.vfs, attackPath);
-      if (!this.ctx || !this.masterGain || !this.compressorWasRunning || this.compressorGen !== gen) {
-        return;
-      }
-      if (atkBuf) {
-        const atkSrc = this.ctx.createBufferSource();
-        atkSrc.buffer = atkBuf;
-        const atkGain = this.ctx.createGain();
-        atkGain.gain.value = 0.42;
-        atkSrc.connect(atkGain);
-        atkGain.connect(this.masterGain);
-        atkSrc.start();
-        loopDelaySec = Math.max(0, atkBuf.duration - 0.02);
-      }
-    }
-
-    if (!loopPath) return;
-    const loopBuf = await this.cache.getOrLoad(this.ctx, this.vfs, loopPath);
-    if (!loopBuf || !this.ctx || !this.masterGain || !this.compressorWasRunning || this.compressorGen !== gen) {
+    // Preload attack & loop buffers concurrently so scheduling has zero decode-latency gap
+    const [atkBuf, loopBuf] = await Promise.all([
+      attackPath ? this.cache.getOrLoad(this.ctx, this.vfs, attackPath) : Promise.resolve(null),
+      loopPath ? this.cache.getOrLoad(this.ctx, this.vfs, loopPath) : Promise.resolve(null),
+    ]);
+    if (!this.ctx || !this.masterGain || !this.compressorWasRunning || this.compressorGen !== gen) {
       return;
     }
 
+    this.stopVoice(this.compressorAttackVoice);
+    this.compressorAttackVoice = null;
     this.stopVoice(this.compressorVoice);
+    this.compressorVoice = null;
+
+    const t0 = this.ctx.currentTime;
+    let loopDelaySec = 0;
+
+    if (atkBuf && attackPath) {
+      const atkSrc = this.ctx.createBufferSource();
+      atkSrc.buffer = atkBuf;
+      const atkGain = this.ctx.createGain();
+      atkGain.gain.value = 0.42;
+      atkSrc.connect(atkGain);
+      atkGain.connect(this.masterGain);
+      const atkVoice: LoopingVoice = { source: atkSrc, gain: atkGain, path: attackPath };
+      this.compressorAttackVoice = atkVoice;
+      atkSrc.onended = () => {
+        if (this.compressorAttackVoice === atkVoice) {
+          this.compressorAttackVoice = null;
+        }
+        atkSrc.disconnect();
+        atkGain.disconnect();
+      };
+      atkSrc.start(t0);
+      loopDelaySec = Math.max(0, atkBuf.duration - 0.02);
+    }
+
+    if (!loopBuf || !loopPath) return;
+
     const source = this.ctx.createBufferSource();
     source.buffer = loopBuf;
     source.loop = true;
@@ -617,8 +650,120 @@ export class TrainAudioEngine {
     gain.gain.value = 0.35;
     source.connect(gain);
     gain.connect(this.masterGain);
-    source.start(this.ctx.currentTime + loopDelaySec);
+    source.start(t0 + loopDelaySec);
     this.compressorVoice = { source, gain, path: loopPath };
+  }
+
+  /**
+   * Drives `[Others]` (`Noise` ambient cab equipment loop, `Shoe` pneumatic brake-shoe rub)
+   * and `[AirSpring]` (`AirHigh` / `AirLow` pneumatic suspension leveling one-shots).
+   */
+  private updateOthersAndAirSpring(
+    t: TrainTelemetrySnapshot,
+    speedKmh: number,
+    now: number,
+  ): void {
+    const snd = this.vehicleSound;
+    if (!snd) return;
+
+    // 1. [Others] Noise — continuous low-level cab ambient hum
+    if (snd.others.noise) {
+      if (!this.othersNoiseVoice && !this.othersNoiseLoading) {
+        const gen = ++this.othersNoiseGen;
+        void this.startOthersNoiseLoop(snd.others.noise, gen);
+      }
+    }
+
+    // 2. [Others] Shoe — cast-iron/composition brake shoe rub under pneumatic braking while moving
+    if (snd.others.shoe) {
+      const bcNorm = Math.max(0, Math.min(1, t.bcKpa / Math.max(1, this.maxBcKpa)));
+      const speedFactor =
+        speedKmh > 0.3 ? Math.min(1, speedKmh / 15) * Math.max(0.25, 1 - speedKmh / 110) : 0;
+      const targetVol = bcNorm > 0.04 && speedKmh > 0.3 ? Math.min(0.45, bcNorm * speedFactor * 0.45) : 0;
+
+      if (targetVol > 0.005) {
+        if (this.shoeVoice) {
+          this.shoeVoice.gain.gain.setTargetAtTime(targetVol, now, 0.05);
+          this.shoeVoice.source.playbackRate.setTargetAtTime(
+            Math.max(0.55, Math.min(1.35, 0.6 + speedKmh / 65)),
+            now,
+            0.05,
+          );
+        } else if (!this.shoeVoiceLoading) {
+          const gen = ++this.shoeVoiceGen;
+          void this.startShoeLoop(snd.others.shoe, gen, targetVol);
+        }
+      } else if (this.shoeVoice) {
+        this.shoeVoice.gain.gain.setTargetAtTime(0, now, 0.05);
+      }
+    }
+
+    // 3. [AirSpring] AirHigh / AirLow — pneumatic suspension leveling on door cycle or heavy braking stop
+    if (now - this.lastAirSpringTimeSec >= 2.0) {
+      if (this.prevDoorsClosed !== null && t.doorsClosed !== this.prevDoorsClosed) {
+        const clip = t.doorsClosed ? snd.airSpring.airHigh : snd.airSpring.airLow;
+        if (clip) {
+          this.lastAirSpringTimeSec = now;
+          void this.playOneShot(clip, 0.4);
+        }
+      } else if (
+        this.prevBcKpa !== null &&
+        Math.abs(t.bcKpa - this.prevBcKpa) > 80 &&
+        speedKmh < 5
+      ) {
+        const clip = t.bcKpa > this.prevBcKpa ? snd.airSpring.airHigh : snd.airSpring.airLow;
+        if (clip) {
+          this.lastAirSpringTimeSec = now;
+          void this.playOneShot(clip, 0.35);
+        }
+      }
+    }
+  }
+
+  private async startOthersNoiseLoop(wavPath: string, gen: number): Promise<void> {
+    if (!this.ctx || !this.masterGain || !this.vfs) return;
+    this.othersNoiseLoading = true;
+    try {
+      const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
+      if (!buf || !this.ctx || !this.masterGain || this.othersNoiseGen !== gen) return;
+      this.stopVoice(this.othersNoiseVoice);
+      const source = this.ctx.createBufferSource();
+      source.buffer = buf;
+      source.loop = true;
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0.22;
+      source.connect(gain);
+      gain.connect(this.masterGain);
+      source.start();
+      this.othersNoiseVoice = { source, gain, path: wavPath };
+    } finally {
+      if (this.othersNoiseGen === gen) {
+        this.othersNoiseLoading = false;
+      }
+    }
+  }
+
+  private async startShoeLoop(wavPath: string, gen: number, initialVol: number): Promise<void> {
+    if (!this.ctx || !this.masterGain || !this.vfs) return;
+    this.shoeVoiceLoading = true;
+    try {
+      const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
+      if (!buf || !this.ctx || !this.masterGain || this.shoeVoiceGen !== gen) return;
+      this.stopVoice(this.shoeVoice);
+      const source = this.ctx.createBufferSource();
+      source.buffer = buf;
+      source.loop = true;
+      const gain = this.ctx.createGain();
+      gain.gain.value = initialVol;
+      source.connect(gain);
+      gain.connect(this.masterGain);
+      source.start();
+      this.shoeVoice = { source, gain, path: wavPath };
+    } finally {
+      if (this.shoeVoiceGen === gen) {
+        this.shoeVoiceLoading = false;
+      }
+    }
   }
 
   private updateMotorNoise(t: TrainTelemetrySnapshot, speedKmh: number, now: number): void {
@@ -1018,6 +1163,7 @@ export class TrainAudioEngine {
       if (cmd <= ATS_SOUND_STOP) {
         this.atsVoiceGen.set(idx, (this.atsVoiceGen.get(idx) ?? 0) + 1);
         this.atsTargetGain.delete(idx);
+        this.loadingAtsSounds.delete(idx);
         const existing = this.atsVoices.get(idx);
         if (existing) {
           this.stopVoice(existing);
@@ -1039,6 +1185,7 @@ export class TrainAudioEngine {
           if (wavPath && !this.loadingAtsSounds.has(idx)) {
             const gen = (this.atsVoiceGen.get(idx) ?? 0) + 1;
             this.atsVoiceGen.set(idx, gen);
+            this.loadingAtsSounds.set(idx, gen);
             void this.startAtsLoop(idx, wavPath, gen);
           }
         }
@@ -1047,8 +1194,10 @@ export class TrainAudioEngine {
   }
 
   private async startAtsLoop(idx: number, wavPath: string, gen: number): Promise<void> {
-    if (!this.ctx || !this.masterGain || !this.vfs) return;
-    this.loadingAtsSounds.add(idx);
+    if (!this.ctx || !this.masterGain || !this.vfs) {
+      if (this.loadingAtsSounds.get(idx) === gen) this.loadingAtsSounds.delete(idx);
+      return;
+    }
     try {
       const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
       if (
@@ -1070,7 +1219,9 @@ export class TrainAudioEngine {
       source.start();
       this.atsVoices.set(idx, { source, gain, path: wavPath });
     } finally {
-      this.loadingAtsSounds.delete(idx);
+      if (this.loadingAtsSounds.get(idx) === gen) {
+        this.loadingAtsSounds.delete(idx);
+      }
     }
   }
 
@@ -1155,8 +1306,18 @@ export class TrainAudioEngine {
     this.flangeVoice = null;
     this.activeFlangeIndex = -1;
     this.compressorGen += 1;
+    this.stopVoice(this.compressorAttackVoice);
+    this.compressorAttackVoice = null;
     this.stopVoice(this.compressorVoice);
     this.compressorVoice = null;
+    this.othersNoiseGen += 1;
+    this.othersNoiseLoading = false;
+    this.stopVoice(this.othersNoiseVoice);
+    this.othersNoiseVoice = null;
+    this.shoeVoiceGen += 1;
+    this.shoeVoiceLoading = false;
+    this.stopVoice(this.shoeVoice);
+    this.shoeVoice = null;
     this.stopHorn();
     for (const idx of this.atsVoiceGen.keys()) {
       this.atsVoiceGen.set(idx, (this.atsVoiceGen.get(idx) ?? 0) + 1);

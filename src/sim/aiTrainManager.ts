@@ -117,9 +117,12 @@ export class AiTrainManager {
 
         if (shouldActivateByTime || shouldActivateByProximity) {
           const firstStop = def.stops[0];
-          if (firstStop && firstStop.stopDurationSec > 0) {
+          const firstDwell = firstStop && Number.isFinite(firstStop.stopDurationSec)
+            ? Math.min(3600, Math.max(0, firstStop.stopDurationSec))
+            : 0;
+          if (firstDwell > 0) {
             rt.phase = 'dwelling';
-            rt.dwellRemainingSec = firstStop.stopDurationSec;
+            rt.dwellRemainingSec = firstDwell;
             rt.speedMs = 0;
             rt.nextStopIdx = 1;
           } else {
@@ -153,9 +156,12 @@ export class AiTrainManager {
             rt.accelMs2 = targetStop.accelKmhPerSec / 3.6;
             rt.decelMs2 = targetStop.decelKmhPerSec / 3.6;
             rt.nextStopIdx += 1;
-            if (targetStop.stopDurationSec > 0) {
+            const dwellSec = Number.isFinite(targetStop.stopDurationSec)
+              ? Math.min(3600, Math.max(0, targetStop.stopDurationSec))
+              : 0;
+            if (dwellSec > 0) {
               rt.phase = 'dwelling';
-              rt.dwellRemainingSec = targetStop.stopDurationSec;
+              rt.dwellRemainingSec = dwellSec;
               rt.speedMs = 0;
             }
           } else if (targetStop.stopDurationSec > 0 && remaining <= brakingDist + 3) {
@@ -174,12 +180,12 @@ export class AiTrainManager {
         }
 
         rt.headDistanceM += def.direction * rt.speedMs * safeDt;
+      }
 
-        // Mark oncoming trains finished once well behind player
-        if (def.direction < 0 && rt.headDistanceM < playerDistanceM - DESPAWN_BEHIND_M) {
-          rt.phase = 'finished';
-          continue;
-        }
+      // Mark oncoming trains finished once well behind player (regardless of running or dwelling)
+      if (def.direction < 0 && rt.headDistanceM < playerDistanceM - DESPAWN_BEHIND_M) {
+        rt.phase = 'finished';
+        continue;
       }
 
       // Emit visible articulated cars

@@ -96,6 +96,7 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
   const params = createDefaultVehicleParameters();
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   let section = '';
+  let hasExplicitPressureRates = false;
 
   for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
     const raw = lines[i]!.trim();
@@ -187,7 +188,10 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
           .split(',')
           .map((s) => Number(s.trim()))
           .filter((n) => Number.isFinite(n));
-        if (nums.length >= 2) params.bcPressureRates = nums;
+        if (nums.length >= 2) {
+          params.bcPressureRates = nums;
+          hasExplicitPressureRates = true;
+        }
       } else if (key === 'leverdelay') {
         const d = Math.max(0, parseNum(val, params.brakeLeverDelaySec));
         params.brakeLeverDelaySec = d;
@@ -285,7 +289,10 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
   }
 
   // Ensure pressure rates cover [0 .. brakeNotchCount + 1 (EB)]
-  if (params.bcPressureRates.length < params.brakeNotchCount + 2) {
+  if (
+    (!hasExplicitPressureRates && params.bcPressureRates.length !== params.brakeNotchCount + 2) ||
+    params.bcPressureRates.length < params.brakeNotchCount + 2
+  ) {
     const rates: number[] = [0];
     for (let i = 1; i <= params.brakeNotchCount; i++) {
       rates.push(i / params.brakeNotchCount);
