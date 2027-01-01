@@ -41,3 +41,9 @@ export {
   type BrakeForceBreakdown,
   type TrainTelemetrySnapshot,
 } from './trainPhysics.ts';
+
+export {
+  CabVibrationModel,
+  computeAdhesionCoefficient,
+  type CabVibrationOffset,
+} from './cabVibration.ts';

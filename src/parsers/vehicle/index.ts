@@ -41,6 +41,7 @@ export type {
   PerformanceParamsTable,
   PerformanceTable,
   PneumaticPipeParameters,
+  VehicleControlParameters,
   VehicleDynamicsParameters,
   VehicleParameters,
   VehicleSoundConfig,
