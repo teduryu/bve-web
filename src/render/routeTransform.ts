@@ -5,6 +5,21 @@ import type { TrackPose } from '../route/index.ts';
 const DEG2RAD = Math.PI / 180;
 
 /**
+ * Projects a BVE world-space horizontal offset `(dx, dz)` into the own-track local
+ * lateral X axis by rotating by `-ownYaw`, then adds any local emitter X offset.
+ */
+export function worldOffsetToTrackLocalX(
+  dx: number,
+  dz: number,
+  ownYaw: number,
+  emitterOffsetX = 0,
+): number {
+  const cosY = Math.cos(ownYaw);
+  const sinY = Math.sin(ownYaw);
+  return dx * cosY - dz * sinY + emitterOffsetX;
+}
+
+/**
  * Converts a BVE left-handed world `TrackPose` into a Three.js right-handed basis matrix
  * where local `+X` = right, `+Y` = up, and `-Z` = forward along the track.
  */

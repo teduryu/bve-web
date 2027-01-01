@@ -40,6 +40,7 @@ import {
   placementToThreeMatrix,
   resolveSignalAspectStructureKey,
   trackPoseToThreeMatrix,
+  worldOffsetToTrackLocalX,
 } from './routeTransform.ts';
 import { VfsTextureLoader } from './textureLoader.ts';
 import { buildThreeGroupFromDirectX, type BuiltXModel } from './xMeshBuilder.ts';
@@ -141,6 +142,7 @@ export class RouteViewer3D {
   private cabViewOffset = { x: -0.75, y: 2.4, z: 0.8 };
   private readonly cabVibration = new CabVibrationModel();
   private lastCabVib: CabVibrationOffset = { offsetX: 0, offsetY: 0, pitchRad: 0, rollRad: 0 };
+  private lastValidDoorSide: -1 | 0 | 1 = -1;
 
   private readonly modelCache = new Map<string, BuiltXModel | null>();
   private readonly pendingLoads = new Set<string>();
@@ -1114,6 +1116,9 @@ export class RouteViewer3D {
         if (stActions.playRouteSoundKey) {
           this.audio.playRouteSound(stActions.playRouteSoundKey);
         }
+        if (stActions.doorEvent) {
+          this.emitHud(true);
+        }
 
         // 5. Execute plugin ATS/ATC audio commands
         this.audio.updatePluginSounds(this.atsSound);
@@ -1128,6 +1133,7 @@ export class RouteViewer3D {
           this.updateStreamingWindow();
         }
       } else if (this.playing) {
+        this.stationController.advanceClock(dt);
         const speedMs = this.flythroughSpeedKmh / 3.6;
         this.currentDistance += speedMs * dt;
         if (this.currentDistance >= this.alignment.maxDistance) {
@@ -1160,8 +1166,13 @@ export class RouteViewer3D {
         timetableStops: this.routeMap?.stationStops,
         currentDistanceM: this.currentDistance,
       });
-      const activeDoorSide =
-        this.stationController.getHudSnapshot(this.currentDistance).nextStop?.doorSide ?? -1;
+      const rawDoorSide =
+        this.stationController.getHudSnapshot(this.currentDistance).nextStop?.doorSide ?? 0;
+      const nextStopDoorSide: -1 | 0 | 1 = rawDoorSide < 0 ? -1 : rawDoorSide > 0 ? 1 : 0;
+      if (nextStopDoorSide !== 0) {
+        this.lastValidDoorSide = nextStopDoorSide;
+      }
+      const activeDoorSide = nextStopDoorSide !== 0 ? nextStopDoorSide : this.lastValidDoorSide;
       this.audio.update(telemetry, activePose, activeDoorSide);
       const aiSounds = this.aiTrainManager.getActiveSounds3D();
       if (aiSounds.length > 0 && this.alignment) {
@@ -1172,7 +1183,7 @@ export class RouteViewer3D {
             id: s.instanceKey,
             soundKey: s.soundKey,
             distanceM: s.distanceM,
-            relX: pAi.x - pOwn.x + s.x,
+            relX: worldOffsetToTrackLocalX(pAi.x - pOwn.x, pAi.z - pOwn.z, pOwn.yaw, s.x),
             relY: pAi.y - pOwn.y + s.y,
             velocityTrackMs: s.velocityTrackMs,
           };
@@ -1192,6 +1203,7 @@ export class RouteViewer3D {
     this.playing = false;
     this.cabVibration.reset();
     this.lastCabVib = { offsetX: 0, offsetY: 0, pitchRad: 0, rollRad: 0 };
+    this.lastValidDoorSide = -1;
     for (const inst of this.activeInstances.values()) {
       this.structuresGroup.remove(inst.object);
       for (const geom of inst.ownedGeometries) {

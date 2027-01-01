@@ -47,6 +47,11 @@ const PROXIMITY_ACTIVATION_M = 2100;
 const DESPAWN_BEHIND_M = 450;
 const DESPAWN_FORWARD_M = PROXIMITY_ACTIVATION_M + 500;
 
+function sanitizePositiveRateMs2(kmhPerSec: number | undefined, fallbackKmhPerSec: number): number {
+  const v = kmhPerSec !== undefined && Number.isFinite(kmhPerSec) && kmhPerSec > 0 ? kmhPerSec : fallbackKmhPerSec;
+  return Math.max(0.2, v / 3.6);
+}
+
 /**
  * Simulates BVE 5/6 `Train[]` AI oncoming & adjacent trains along their assigned tracks,
  * including `Stop(decel, duration, accel, maxSpeed)` waypoints and articulated car offsets.
@@ -62,13 +67,13 @@ export class AiTrainManager {
       this.runtimes.push({
         def,
         phase: 'waiting',
-        headDistanceM: firstStop?.distance ?? 0,
+        headDistanceM: firstStop?.distance ?? 800,
         speedMs: 0,
         nextStopIdx: 0,
         dwellRemainingSec: 0,
-        maxSpeedMs: (firstStop?.maxSpeedKmh ?? 55) / 3.6,
-        accelMs2: (firstStop?.accelKmhPerSec ?? 3.0) / 3.6,
-        decelMs2: (firstStop?.decelKmhPerSec ?? 2.5) / 3.6,
+        maxSpeedMs: Math.max(0, (Number.isFinite(firstStop?.maxSpeedKmh) ? firstStop!.maxSpeedKmh : 55) / 3.6),
+        accelMs2: sanitizePositiveRateMs2(firstStop?.accelKmhPerSec, 3.0),
+        decelMs2: sanitizePositiveRateMs2(firstStop?.decelKmhPerSec, 2.5),
       });
     }
   }
@@ -86,9 +91,9 @@ export class AiTrainManager {
       rt.speedMs = 0;
       rt.nextStopIdx = 0;
       rt.dwellRemainingSec = 0;
-      rt.maxSpeedMs = (firstStop?.maxSpeedKmh ?? 55) / 3.6;
-      rt.accelMs2 = (firstStop?.accelKmhPerSec ?? 3.0) / 3.6;
-      rt.decelMs2 = (firstStop?.decelKmhPerSec ?? 2.5) / 3.6;
+      rt.maxSpeedMs = Math.max(0, (Number.isFinite(firstStop?.maxSpeedKmh) ? firstStop!.maxSpeedKmh : 55) / 3.6);
+      rt.accelMs2 = sanitizePositiveRateMs2(firstStop?.accelKmhPerSec, 3.0);
+      rt.decelMs2 = sanitizePositiveRateMs2(firstStop?.decelKmhPerSec, 2.5);
     }
   }
 
@@ -147,11 +152,16 @@ export class AiTrainManager {
         }
       } else if (rt.phase === 'running') {
         const targetStop = def.stops[rt.nextStopIdx];
-        const effDecel = Math.max(0.2, rt.decelMs2);
+        const effDecel = targetStop
+          ? sanitizePositiveRateMs2(targetStop.decelKmhPerSec, rt.decelMs2 * 3.6)
+          : Math.max(0.2, rt.decelMs2);
         if (targetStop) {
           const remaining = (targetStop.distance - rt.headDistanceM) * def.direction;
           const brakingDist = (rt.speedMs * rt.speedMs) / (2 * effDecel);
-          const nextMaxSpeedMs = Math.max(0, targetStop.maxSpeedKmh / 3.6);
+          const nextMaxSpeedMs = Math.max(
+            0,
+            (Number.isFinite(targetStop.maxSpeedKmh) ? targetStop.maxSpeedKmh : rt.maxSpeedMs * 3.6) / 3.6,
+          );
           const slowdownDist =
             rt.speedMs > nextMaxSpeedMs
               ? (rt.speedMs * rt.speedMs - nextMaxSpeedMs * nextMaxSpeedMs) / (2 * effDecel)
@@ -159,15 +169,15 @@ export class AiTrainManager {
 
           if (remaining <= 1.0) {
             // Reached stop waypoint
-            rt.headDistanceM = targetStop.distance;
             rt.maxSpeedMs = nextMaxSpeedMs;
-            rt.accelMs2 = targetStop.accelKmhPerSec / 3.6;
-            rt.decelMs2 = targetStop.decelKmhPerSec / 3.6;
+            rt.accelMs2 = sanitizePositiveRateMs2(targetStop.accelKmhPerSec, rt.accelMs2 * 3.6);
+            rt.decelMs2 = effDecel;
             rt.nextStopIdx += 1;
             const dwellSec = Number.isFinite(targetStop.stopDurationSec)
               ? Math.min(3600, Math.max(0, targetStop.stopDurationSec))
               : 0;
             if (dwellSec > 0) {
+              rt.headDistanceM = targetStop.distance;
               rt.phase = 'dwelling';
               rt.dwellRemainingSec = dwellSec;
               rt.speedMs = 0;

@@ -62,17 +62,17 @@ Total tracked items: **97** (Critical: 0, High: 13, Medium: 42, Low: 42).
 - [x] `R2-L31` `src/sim/safety/signalManager.ts`: Return `isAtcRoute() ? 18 : 4` on empty section aspects fallback.
 
 ## Phase 3B (PR #28) — Station Controller & AI Train Manager (M:4, L:7 = 11 items)
-- [ ] `R2-M33` `src/sim/stationController.ts`: Apply door incident delay as a real remaining countdown from current dwell time.
-- [ ] `R2-M35` `src/sim/aiTrainManager.ts`: Use target stop's `decelKmhPerSec` when braking into that stop.
-- [ ] `R2-M36` `src/render/routeViewer.ts`: Advance world `simTimeSec` cleanly during flythrough playback.
-- [ ] `R2-M37` `src/render/routeViewer.ts`: Rotate AI 3D sound world offset into own-track local frame (`-pOwn.yaw`).
-- [ ] `R2-L32` `src/render/routeViewer.ts` + `src/main.ts`: Surface `doorEvent` and `holdingForSignal` to audio/HUD.
-- [ ] `R2-L33` `src/sim/stationController.ts`: Make door reopen / stuck probabilities independent and replay departure melody after reopen.
-- [ ] `R2-L34` `src/sim/stationController.ts`: Use `target.marginMax` (not hardcoded 5m) in `resetToDistance`.
-- [ ] `R2-L35` `src/sim/aiTrainManager.ts`: Unify empty-stops default position and sanitize `accelMs2`.
-- [ ] `R2-L36` `src/sim/stationController.ts`: Gate `holdingForSignal` on dwell/departure readiness and avoid rewriting `lastStopRecord` every overrun tick.
-- [ ] `R2-L37` `src/render/routeViewer.ts`: Preserve clean `activeDoorSide` fallback after route completion.
-- [ ] `R2-L38` `src/sim/aiTrainManager.ts`: Avoid backward snap on high-speed pass-through waypoints.
+- [x] `R2-M33` `src/sim/stationController.ts`: Apply door incident delay as a real remaining countdown from current dwell time.
+- [x] `R2-M35` `src/sim/aiTrainManager.ts`: Use target stop's `decelKmhPerSec` when braking into that stop.
+- [x] `R2-M36` `src/render/routeViewer.ts`: Advance world `simTimeSec` cleanly during flythrough playback.
+- [x] `R2-M37` `src/render/routeViewer.ts`: Rotate AI 3D sound world offset into own-track local frame (`-pOwn.yaw`).
+- [x] `R2-L32` `src/render/routeViewer.ts` + `src/main.ts`: Surface `doorEvent` and `holdingForSignal` to audio/HUD.
+- [x] `R2-L33` `src/sim/stationController.ts`: Make door reopen / stuck probabilities independent and replay departure melody after reopen.
+- [x] `R2-L34` `src/sim/stationController.ts`: Use `target.marginMax` (not hardcoded 5m) in `resetToDistance`.
+- [x] `R2-L35` `src/sim/aiTrainManager.ts`: Unify empty-stops default position and sanitize `accelMs2`.
+- [x] `R2-L36` `src/sim/stationController.ts`: Gate `holdingForSignal` on dwell/departure readiness and avoid rewriting `lastStopRecord` every overrun tick.
+- [x] `R2-L37` `src/render/routeViewer.ts`: Preserve clean `activeDoorSide` fallback after route completion.
+- [x] `R2-L38` `src/sim/aiTrainManager.ts`: Avoid backward snap on high-speed pass-through waypoints.
 
 ## Phase 4 (PR #29) — DirectX, 3D Renderer, Cab Panel & UI (M:11, L:12 = 23 items)
 - [ ] `R2-M10` `src/render/xMeshBuilder.ts`: Convert `.x` diffuse/specular/emissive colors from sRGB to linear.
