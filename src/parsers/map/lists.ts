@@ -1,6 +1,7 @@
 import { normalizeEncodingLabel, resolveRelativePath } from '../../vfs/index.ts';
 import type {
   AiTrainCar,
+  AiTrainSound3D,
   BveFileHeader,
   SignalAspectListEntry,
   StationListEntry,
@@ -183,56 +184,94 @@ export function parseStationListText(text: string): Map<string, StationListEntry
   return map;
 }
 
+export interface ParsedAiTrainFile {
+  cars: AiTrainCar[];
+  sounds3D: AiTrainSound3D[];
+}
+
 /**
- * Parses a BVE `bvets train 0.01 / 1.00` file (`[structure]` blocks with key, distance, z, span).
+ * Parses a BVE `bvets train 0.01 / 1.00` file, extracting both `[structure]` car blocks
+ * and `[sound3d]` spatial audio emitter blocks (`A-06`).
  */
-export function parseAiTrainFileText(text: string): AiTrainCar[] {
+export function parseAiTrainFile(text: string): ParsedAiTrainFile {
   const cars: AiTrainCar[] = [];
+  const sounds3D: AiTrainSound3D[] = [];
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-  let inStructure = false;
-  let cur: Partial<AiTrainCar> = {};
+  let section: 'none' | 'structure' | 'sound3d' = 'none';
+  let curCar: Partial<AiTrainCar> = {};
+  let curSound: Partial<AiTrainSound3D> = {};
 
   const flush = (): void => {
-    if (cur.structureKey) {
+    if (section === 'structure' && curCar.structureKey) {
       cars.push({
-        structureKey: cur.structureKey.toLowerCase(),
-        distance: cur.distance ?? 0,
-        z: cur.z ?? 0,
-        span: cur.span ?? 20,
+        structureKey: curCar.structureKey.toLowerCase(),
+        distance: curCar.distance ?? 0,
+        z: curCar.z ?? 0,
+        span: curCar.span ?? 20,
+      });
+    } else if (section === 'sound3d' && curSound.soundKey) {
+      sounds3D.push({
+        soundKey: curSound.soundKey.toLowerCase(),
+        distance: curSound.distance ?? 0,
+        x: curSound.x ?? 0,
+        y: curSound.y ?? 1.5,
       });
     }
-    cur = {};
+    curCar = {};
+    curSound = {};
   };
 
   for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
     const raw = lines[i]!.split(';')[0]!.split('#')[0]!.trim();
     if (!raw) continue;
     if (raw.startsWith('[') && raw.endsWith(']')) {
-      if (inStructure) flush();
+      flush();
       const sec = raw.slice(1, -1).trim().toLowerCase();
-      inStructure = sec === 'structure';
+      section = sec === 'structure' ? 'structure' : sec === 'sound3d' ? 'sound3d' : 'none';
       continue;
     }
-    if (!inStructure) continue;
+    if (section === 'none') continue;
     const eq = raw.indexOf('=');
     if (eq === -1) continue;
     const k = raw.slice(0, eq).trim().toLowerCase();
     const v = raw.slice(eq + 1).trim();
-    if (k === 'key') cur.structureKey = v;
-    else if (k === 'distance') {
-      const n = Number(v);
-      if (Number.isFinite(n)) cur.distance = n;
-    } else if (k === 'z') {
-      const n = Number(v);
-      if (Number.isFinite(n)) cur.z = n;
-    } else if (k === 'span') {
-      const n = Number(v);
-      if (Number.isFinite(n) && n > 0) cur.span = n;
+
+    if (section === 'structure') {
+      if (k === 'key') curCar.structureKey = v;
+      else if (k === 'distance') {
+        const n = Number(v);
+        if (Number.isFinite(n)) curCar.distance = n;
+      } else if (k === 'z') {
+        const n = Number(v);
+        if (Number.isFinite(n)) curCar.z = n;
+      } else if (k === 'span') {
+        const n = Number(v);
+        if (Number.isFinite(n) && n > 0) curCar.span = n;
+      }
+    } else if (section === 'sound3d') {
+      if (k === 'key') curSound.soundKey = v;
+      else if (k === 'distance') {
+        const n = Number(v);
+        if (Number.isFinite(n)) curSound.distance = n;
+      } else if (k === 'x') {
+        const n = Number(v);
+        if (Number.isFinite(n)) curSound.x = n;
+      } else if (k === 'y') {
+        const n = Number(v);
+        if (Number.isFinite(n)) curSound.y = n;
+      }
     }
   }
-  if (inStructure) flush();
+  flush();
 
-  return cars;
+  return { cars, sounds3D };
+}
+
+/**
+ * Parses a BVE `bvets train 0.01 / 1.00` file (`[structure]` blocks with key, distance, z, span).
+ */
+export function parseAiTrainFileText(text: string): AiTrainCar[] {
+  return parseAiTrainFile(text).cars;
 }
 
 /**

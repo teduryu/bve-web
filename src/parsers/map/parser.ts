@@ -9,7 +9,7 @@ import {
 } from './expression.ts';
 import {
   getDataStartLineIndex,
-  parseAiTrainFileText,
+  parseAiTrainFile,
   parseBveHeaderLine,
   parseBveTimeToSec,
   parseSignalListText,
@@ -155,8 +155,12 @@ function normalizeTrackKey(raw: string): string {
  * Resolves `include`, `Structure.Load`, `Station.Load`, `$variables`, alignment, tracks,
  * `Structure.Put` / `Put0`, and `Repeater.Begin` / `Begin0` / `End`.
  */
-function parseSoundListText(text: string, listPath: string): Map<string, string> {
-  const result = new Map<string, string>();
+function parseSoundListText(
+  text: string,
+  listPath: string,
+): { paths: Map<string, string>; refDistances: Map<string, number> } {
+  const paths = new Map<string, string>();
+  const refDistances = new Map<string, number>();
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
     const line = lines[i]!.trim();
@@ -166,9 +170,16 @@ function parseSoundListText(text: string, listPath: string): Map<string, string>
     const key = parts[0]!.trim().toLowerCase();
     const rel = parts[1]!.trim().replace(/^['"]|['"]$/g, '');
     if (!key || !rel) continue;
-    result.set(key, resolveRelativePath(listPath, rel));
+    paths.set(key, resolveRelativePath(listPath, rel));
+    if (parts.length >= 3) {
+      const refRaw = parts[2]!.split(';')[0]!.split('#')[0]!.trim();
+      const refNum = Number(refRaw);
+      if (Number.isFinite(refNum) && refNum > 0) {
+        refDistances.set(key, refNum);
+      }
+    }
   }
-  return result;
+  return { paths, refDistances };
 }
 
 export async function parseRouteMapFromVfs(
@@ -200,6 +211,7 @@ export async function parseRouteMapFromVfs(
   const irregularities: IrregularityEvent[] = [];
   const sounds = new Map<string, string>();
   const sounds3D = new Map<string, string>();
+  const sounds3DRefDistances = new Map<string, number>();
   const soundTriggers: RouteSoundTrigger[] = [];
   const sound3DPlacements: RouteSound3DPlacement[] = [];
   const rollingNoiseChanges: Array<{ distance: number; index: number }> = [];
@@ -697,7 +709,7 @@ export async function parseRouteMapFromVfs(
               if (vfs.has(listPath)) {
                 const listText = await vfs.readText(listPath);
                 const parsed = parseSoundListText(listText.text, listPath);
-                for (const [k, v] of parsed) sounds.set(k, v);
+                for (const [k, v] of parsed.paths) sounds.set(k, v);
               } else {
                 warnings.push(`Sound list not found: ${listPath}`);
               }
@@ -716,7 +728,8 @@ export async function parseRouteMapFromVfs(
               if (vfs.has(listPath)) {
                 const listText = await vfs.readText(listPath);
                 const parsed = parseSoundListText(listText.text, listPath);
-                for (const [k, v] of parsed) sounds3D.set(k, v);
+                for (const [k, v] of parsed.paths) sounds3D.set(k, v);
+                for (const [k, r] of parsed.refDistances) sounds3DRefDistances.set(k, r);
               } else {
                 warnings.push(`Sound3D list not found: ${listPath}`);
               }
@@ -821,7 +834,9 @@ export async function parseRouteMapFromVfs(
               if (rawArgs[3]) def.direction = evalNumArg(rawArgs, 3, env, -1) >= 0 ? 1 : -1;
               if (vfs.has(resolved)) {
                 const txt = await vfs.readText(resolved);
-                def.cars = parseAiTrainFileText(txt.text);
+                const parsedTrain = parseAiTrainFile(txt.text);
+                def.cars = parsedTrain.cars;
+                def.sounds3D = parsedTrain.sounds3D;
               }
             }
           } else if (sub1 === 'load' && rawKey) {
@@ -834,7 +849,9 @@ export async function parseRouteMapFromVfs(
               if (rawArgs[2]) def.direction = evalNumArg(rawArgs, 2, env, -1) >= 0 ? 1 : -1;
               if (vfs.has(resolved)) {
                 const txt = await vfs.readText(resolved);
-                def.cars = parseAiTrainFileText(txt.text);
+                const parsedTrain = parseAiTrainFile(txt.text);
+                def.cars = parsedTrain.cars;
+                def.sounds3D = parsedTrain.sounds3D;
               }
             }
           } else if (sub1 === 'settrack' && rawKey) {
@@ -999,6 +1016,7 @@ export async function parseRouteMapFromVfs(
     irregularities,
     sounds,
     sounds3D,
+    sounds3DRefDistances,
     soundTriggers,
     sound3DPlacements,
     rollingNoiseChanges,

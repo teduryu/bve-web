@@ -16,6 +16,20 @@ export interface ActiveAiCarInstance {
   speedKmh: number;
 }
 
+export interface ActiveAiSound3DInstance {
+  /** Unique key: `${trainKey}#s3d#${soundIndex}` */
+  instanceKey: string;
+  trainKey: string;
+  trackKey: string;
+  direction: 1 | -1;
+  soundKey: string;
+  distanceM: number;
+  x: number;
+  y: number;
+  /** Signed track velocity in m/s (`speedMs * direction`) for Doppler shift */
+  velocityTrackMs: number;
+}
+
 interface AiTrainRuntime {
   def: AiTrainDefinition;
   phase: AiTrainPhase;
@@ -37,6 +51,7 @@ const DESPAWN_BEHIND_M = 450;
  */
 export class AiTrainManager {
   private readonly runtimes: AiTrainRuntime[] = [];
+  private activeSounds3D: ActiveAiSound3DInstance[] = [];
 
   constructor(trains: readonly AiTrainDefinition[]) {
     for (const def of trains) {
@@ -61,6 +76,7 @@ export class AiTrainManager {
   }
 
   reset(playerDistanceM: number): void {
+    this.activeSounds3D = [];
     for (const rt of this.runtimes) {
       const firstStop = rt.def.stops[0];
       rt.phase = 'waiting';
@@ -87,6 +103,7 @@ export class AiTrainManager {
   ): ActiveAiCarInstance[] {
     const safeDt = Math.max(0, Math.min(0.1, dt));
     const visibleCars: ActiveAiCarInstance[] = [];
+    const activeSounds: ActiveAiSound3DInstance[] = [];
 
     for (const rt of this.runtimes) {
       const { def } = rt;
@@ -187,9 +204,34 @@ export class AiTrainManager {
           });
         }
       }
+
+      // Emit active AI train [sound3d] emitters (`A-06`)
+      const sounds3D = def.sounds3D ?? [];
+      for (let j = 0; j < sounds3D.length; j++) {
+        const s3d = sounds3D[j]!;
+        const sDist = rt.headDistanceM + s3d.distance * def.direction;
+        if (sDist >= minVis && sDist <= maxVis) {
+          activeSounds.push({
+            instanceKey: `${def.key}#s3d#${j}`,
+            trainKey: def.key,
+            trackKey: def.trackKey,
+            direction: def.direction,
+            soundKey: s3d.soundKey,
+            distanceM: sDist,
+            x: s3d.x,
+            y: s3d.y,
+            velocityTrackMs: rt.speedMs * def.direction,
+          });
+        }
+      }
     }
 
+    this.activeSounds3D = activeSounds;
     return visibleCars;
+  }
+
+  getActiveSounds3D(): readonly ActiveAiSound3DInstance[] {
+    return this.activeSounds3D;
   }
 
   getActiveTrainCount(): number {

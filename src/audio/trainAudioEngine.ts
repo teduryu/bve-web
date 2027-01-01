@@ -26,10 +26,44 @@ interface LoopingVoice {
 }
 
 interface ActiveSound3DVoice {
-  index: number;
+  key: string | number;
   source: AudioBufferSourceNode;
   panner: PannerNode;
   gain: GainNode;
+}
+
+export interface SpatialSound3DEmitter {
+  id: string;
+  soundKey: string;
+  distanceM: number;
+  relX: number;
+  relY: number;
+  /** Signed track velocity in m/s (`+` = forward, `-` = oncoming) */
+  velocityTrackMs: number;
+}
+
+/**
+ * Computes classical acoustic Doppler pitch multiplier (`f' / f`) along the line of sight (`A-06`):
+ * - `dzTrackM = sourceDistanceM - playerDistanceM`
+ * - `sourceVelocityTrackMs` / `listenerVelocityTrackMs`: signed velocities along `+distance` (m/s)
+ * - Clamped to `[0.5, 2.0]` for clean Web Audio `playbackRate` stability.
+ */
+export function computeDopplerPitchRatio(
+  dzTrackM: number,
+  relX: number,
+  relY: number,
+  sourceVelocityTrackMs: number,
+  listenerVelocityTrackMs: number,
+  speedOfSoundMs = 340.29,
+): number {
+  const r = Math.hypot(relX, relY, dzTrackM);
+  if (r < 0.25) return 1.0;
+  const cosTheta = dzTrackM / r;
+  const vListenerToward = listenerVelocityTrackMs * cosTheta;
+  const vSourceToward = -sourceVelocityTrackMs * cosTheta;
+  const denom = Math.max(20, speedOfSoundMs - vSourceToward);
+  const ratio = (speedOfSoundMs + vListenerToward) / denom;
+  return Math.max(0.5, Math.min(2.0, ratio));
 }
 
 /**
@@ -242,9 +276,11 @@ export class TrainAudioEngine {
   private readonly atsTargetGain = new Map<number, number>();
   private readonly loadingAtsSounds = new Set<number>();
 
-  // Route 3D voices (keyed by placement index)
+  // Route 3D voices (keyed by placement index) and AI train [sound3d] voices
   private readonly active3D = new Map<number, ActiveSound3DVoice>();
   private readonly loading3D = new Set<number>();
+  private readonly activeAi3D = new Map<string, ActiveSound3DVoice>();
+  private readonly loadingAi3D = new Set<string>();
 
   // State tracking for one-shot transitions
   private prevPowerNotch: number | null = null;
@@ -456,7 +492,7 @@ export class TrainAudioEngine {
 
     // 4. Route distance triggers (Sound[key].Play(), JointNoise.Play()) & Sound3D spatial streaming
     this.updateRouteTriggers(telemetry, speedKmh);
-    this.updateSound3D(telemetry.distanceM, now);
+    this.updateSound3D(telemetry.distanceM, telemetry.speedMs, now);
 
     this.syncPrevState(telemetry);
   }
@@ -775,7 +811,7 @@ export class TrainAudioEngine {
     }
   }
 
-  private updateSound3D(distanceM: number, now: number): void {
+  private updateSound3D(distanceM: number, playerSpeedMs: number, now: number): void {
     if (!this.routeMap || !this.ctx || !this.masterGain || !this.vfs) return;
     const RANGE_M = 160;
     const placements = this.routeMap.sound3DPlacements;
@@ -784,34 +820,83 @@ export class TrainAudioEngine {
     for (const [idx, voice] of this.active3D) {
       const p = placements[idx];
       if (!p || Math.abs(p.distance - distanceM) > RANGE_M + 20) {
-        try {
-          voice.source.stop();
-        } catch {
-          // ignore
-        }
-        voice.source.disconnect();
-        voice.panner.disconnect();
-        voice.gain.disconnect();
+        this.disposeSound3DVoice(voice);
         this.active3D.delete(idx);
       }
     }
 
-    // Stream in-range voices & update relative spatial positions
+    // Stream in-range voices & update relative spatial positions + Doppler pitch (`A-06`)
     for (let i = 0; i < placements.length; i++) {
       const p = placements[i]!;
-      const relZ = -(p.distance - distanceM); // Three.js / WebAudio listener faces -Z
+      const dzTrack = p.distance - distanceM;
+      const relZ = -dzTrack; // Three.js / WebAudio listener faces -Z
       if (Math.abs(relZ) > RANGE_M) continue;
 
+      const doppler = computeDopplerPitchRatio(dzTrack, p.x, p.y, 0, playerSpeedMs);
       const existing = this.active3D.get(i);
       if (existing) {
         existing.panner.positionX.setTargetAtTime(p.x, now, 0.04);
         existing.panner.positionY.setTargetAtTime(p.y, now, 0.04);
         existing.panner.positionZ.setTargetAtTime(relZ, now, 0.04);
+        existing.source.playbackRate.setTargetAtTime(doppler, now, 0.04);
       } else if (!this.loading3D.has(i)) {
         const wavPath = this.routeMap.sounds3D.get(p.soundKey);
         if (wavPath) {
-          void this.startSound3DVoice(i, wavPath, p.x, p.y, relZ);
+          const refDist = this.routeMap.sounds3DRefDistances.get(p.soundKey) ?? 8;
+          void this.startSound3DVoice(i, wavPath, p.x, p.y, relZ, refDist, doppler);
         }
+      }
+    }
+  }
+
+  /**
+   * Streams spatial `[sound3d]` emitters attached to moving AI trains with 3rd-column `refDistance`
+   * and relative-velocity Doppler pitch shifting (`A-06`).
+   */
+  updateAiSounds3D(
+    emitters: readonly SpatialSound3DEmitter[],
+    playerDistanceM: number,
+    playerSpeedMs: number,
+  ): void {
+    if (!this.routeMap || !this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vfs) {
+      return;
+    }
+    const RANGE_M = 180;
+    const now = this.ctx.currentTime;
+    const keepIds = new Set<string>();
+
+    for (const em of emitters) {
+      const dzTrack = em.distanceM - playerDistanceM;
+      if (Math.abs(dzTrack) > RANGE_M) continue;
+      keepIds.add(em.id);
+
+      const relZ = -dzTrack;
+      const doppler = computeDopplerPitchRatio(
+        dzTrack,
+        em.relX,
+        em.relY,
+        em.velocityTrackMs,
+        playerSpeedMs,
+      );
+      const existing = this.activeAi3D.get(em.id);
+      if (existing) {
+        existing.panner.positionX.setTargetAtTime(em.relX, now, 0.04);
+        existing.panner.positionY.setTargetAtTime(em.relY, now, 0.04);
+        existing.panner.positionZ.setTargetAtTime(relZ, now, 0.04);
+        existing.source.playbackRate.setTargetAtTime(doppler, now, 0.04);
+      } else if (!this.loadingAi3D.has(em.id)) {
+        const wavPath = this.routeMap.sounds3D.get(em.soundKey);
+        if (wavPath) {
+          const refDist = this.routeMap.sounds3DRefDistances.get(em.soundKey) ?? 8;
+          void this.startAiSound3DVoice(em.id, wavPath, em.relX, em.relY, relZ, refDist, doppler);
+        }
+      }
+    }
+
+    for (const [id, voice] of this.activeAi3D) {
+      if (!keepIds.has(id)) {
+        this.disposeSound3DVoice(voice);
+        this.activeAi3D.delete(id);
       }
     }
   }
@@ -822,6 +907,8 @@ export class TrainAudioEngine {
     x: number,
     y: number,
     relZ: number,
+    refDistance: number,
+    dopplerRate: number,
   ): Promise<void> {
     if (!this.ctx || !this.masterGain || !this.vfs) return;
     this.loading3D.add(index);
@@ -831,32 +918,81 @@ export class TrainAudioEngine {
       if (!buf || !this.ctx || !this.masterGain || this.routeMap !== activeMap) return;
       if (this.active3D.has(index)) return;
 
-      const source = this.ctx.createBufferSource();
-      source.buffer = buf;
-      source.loop = true;
-
-      const panner = this.ctx.createPanner();
-      panner.panningModel = 'HRTF';
-      panner.distanceModel = 'inverse';
-      panner.refDistance = 8;
-      panner.maxDistance = 180;
-      panner.rolloffFactor = 1.3;
-      panner.positionX.value = x;
-      panner.positionY.value = y;
-      panner.positionZ.value = relZ;
-
-      const gain = this.ctx.createGain();
-      gain.gain.value = 0.65;
-
-      source.connect(panner);
-      panner.connect(gain);
-      gain.connect(this.masterGain);
-      source.start();
-
-      this.active3D.set(index, { index, source, panner, gain });
+      const voice = this.createSound3DVoice(index, buf, x, y, relZ, refDistance, dopplerRate);
+      this.active3D.set(index, voice);
     } finally {
       this.loading3D.delete(index);
     }
+  }
+
+  private async startAiSound3DVoice(
+    id: string,
+    wavPath: string,
+    x: number,
+    y: number,
+    relZ: number,
+    refDistance: number,
+    dopplerRate: number,
+  ): Promise<void> {
+    if (!this.ctx || !this.masterGain || !this.vfs) return;
+    this.loadingAi3D.add(id);
+    const activeMap = this.routeMap;
+    try {
+      const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
+      if (!buf || !this.ctx || !this.masterGain || this.routeMap !== activeMap) return;
+      if (this.activeAi3D.has(id)) return;
+
+      const voice = this.createSound3DVoice(id, buf, x, y, relZ, refDistance, dopplerRate);
+      this.activeAi3D.set(id, voice);
+    } finally {
+      this.loadingAi3D.delete(id);
+    }
+  }
+
+  private createSound3DVoice(
+    key: string | number,
+    buf: AudioBuffer,
+    x: number,
+    y: number,
+    relZ: number,
+    refDistance: number,
+    dopplerRate: number,
+  ): ActiveSound3DVoice {
+    const source = this.ctx!.createBufferSource();
+    source.buffer = buf;
+    source.loop = true;
+    source.playbackRate.value = dopplerRate;
+
+    const panner = this.ctx!.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'inverse';
+    panner.refDistance = Math.max(0.5, refDistance);
+    panner.maxDistance = Math.max(180, refDistance * 30);
+    panner.rolloffFactor = 1.0;
+    panner.positionX.value = x;
+    panner.positionY.value = y;
+    panner.positionZ.value = relZ;
+
+    const gain = this.ctx!.createGain();
+    gain.gain.value = 0.65;
+
+    source.connect(panner);
+    panner.connect(gain);
+    gain.connect(this.masterGain!);
+    source.start();
+
+    return { key, source, panner, gain };
+  }
+
+  private disposeSound3DVoice(voice: ActiveSound3DVoice): void {
+    try {
+      voice.source.stop();
+    } catch {
+      // ignore
+    }
+    voice.source.disconnect();
+    voice.panner.disconnect();
+    voice.gain.disconnect();
   }
 
   /**
@@ -1035,17 +1171,15 @@ export class TrainAudioEngine {
 
   private stopAll3D(): void {
     for (const v of this.active3D.values()) {
-      try {
-        v.source.stop();
-      } catch {
-        // ignore
-      }
-      v.source.disconnect();
-      v.panner.disconnect();
-      v.gain.disconnect();
+      this.disposeSound3DVoice(v);
     }
     this.active3D.clear();
     this.loading3D.clear();
+    for (const v of this.activeAi3D.values()) {
+      this.disposeSound3DVoice(v);
+    }
+    this.activeAi3D.clear();
+    this.loadingAi3D.clear();
   }
 
   dispose(): void {
