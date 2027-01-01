@@ -25,6 +25,9 @@ const MIME_BY_EXT: Record<string, string> = {
  * or `'blend'` (smooth semi-transparency).
  */
 export function classifyTextureAlpha(rgba: Uint8ClampedArray): TextureAlphaMode {
+  const totalPixels = Math.floor(rgba.length / 4);
+  if (totalPixels <= 0) return 'opaque';
+  const semiThreshold = Math.max(8, Math.ceil(totalPixels * 0.02));
   let hasTransparent = false;
   let semiCount = 0;
   for (let i = 3; i < rgba.length; i += 4) {
@@ -33,7 +36,7 @@ export function classifyTextureAlpha(rgba: Uint8ClampedArray): TextureAlphaMode 
       hasTransparent = true;
       if (a > 10 && a < 245) {
         semiCount += 1;
-        if (semiCount >= 8) return 'blend';
+        if (semiCount >= semiThreshold) return 'blend';
       }
     }
   }
@@ -48,9 +51,9 @@ function detectImageAlphaMode(image: HTMLImageElement | ImageBitmap, ext: string
   if (w <= 0 || h <= 0) return 'opaque';
 
   try {
-    // Downsample large textures to max 64x64 for fast classification
-    const sw = Math.min(64, w);
-    const sh = Math.min(64, h);
+    // Sample up to 256x256 so thin cutout slits (catenary/fences) are not skipped
+    const sw = Math.min(256, w);
+    const sh = Math.min(256, h);
     const canvas = document.createElement('canvas');
     canvas.width = sw;
     canvas.height = sh;

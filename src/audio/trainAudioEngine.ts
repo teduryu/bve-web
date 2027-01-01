@@ -433,25 +433,40 @@ export class TrainAudioEngine {
   }
 
   /** Stops a held horn (`A-08`) and plays its optional release clip. */
-  stopHorn(kind?: HornKind): void {
+  stopHorn(
+    kind?: HornKind,
+    options?: { immediate?: boolean; playRelease?: boolean },
+  ): void {
+    const immediate = options?.immediate ?? false;
+    const playRelease = options?.playRelease ?? true;
     const kinds: HornKind[] = kind ? [kind] : ['primary', 'secondary', 'music'];
     for (const k of kinds) {
       const nextGen = (this.hornGens.get(k) ?? 0) + 1;
       this.hornGens.set(k, nextGen);
       const atkVoice = this.activeHornAttacks.get(k);
       if (atkVoice) {
-        this.fadeOutAndStopVoice(atkVoice, 0.03);
+        if (immediate) {
+          this.stopVoice(atkVoice);
+        } else {
+          this.fadeOutAndStopVoice(atkVoice, 0.03);
+        }
         this.activeHornAttacks.delete(k);
       }
       const voice = this.activeHorns.get(k);
       if (voice) {
-        this.fadeOutAndStopVoice(voice, 0.04);
-        this.activeHorns.delete(k);
-        const { release } = this.resolveHornPaths(k);
-        if (release) {
-          void this.playOneShot(release, 0.85);
+        if (immediate) {
+          this.stopVoice(voice);
+        } else {
+          this.fadeOutAndStopVoice(voice, 0.04);
         }
-      } else if (atkVoice) {
+        this.activeHorns.delete(k);
+        if (playRelease) {
+          const { release } = this.resolveHornPaths(k);
+          if (release) {
+            void this.playOneShot(release, 0.85);
+          }
+        }
+      } else if (atkVoice && playRelease) {
         const { release } = this.resolveHornPaths(k);
         if (release) {
           void this.playOneShot(release, 0.85);
@@ -492,32 +507,36 @@ export class TrainAudioEngine {
     attackPath?: string,
   ): Promise<void> {
     if (!this.ctx || !this.masterGain || !this.vfs) return;
-    let loopStartAt = this.ctx.currentTime;
-    if (attackPath) {
-      const atkBuf = await this.cache.getOrLoad(this.ctx, this.vfs, attackPath);
-      if (!this.ctx || !this.masterGain || this.hornGens.get(kind) !== gen) return;
-      if (atkBuf) {
-        const atkSrc = this.ctx.createBufferSource();
-        atkSrc.buffer = atkBuf;
-        const atkGain = this.ctx.createGain();
-        atkGain.gain.value = 0.88;
-        atkSrc.connect(atkGain);
-        atkGain.connect(this.masterGain);
-        atkSrc.start();
-        const atkVoice: LoopingVoice = { source: atkSrc, gain: atkGain, path: attackPath };
-        this.activeHornAttacks.set(kind, atkVoice);
-        atkSrc.onended = () => {
-          if (this.activeHornAttacks.get(kind) === atkVoice) {
-            this.activeHornAttacks.delete(kind);
-          }
-          atkSrc.disconnect();
-          atkGain.disconnect();
-        };
-        loopStartAt = this.ctx.currentTime + Math.max(0, atkBuf.duration - 0.015);
-      }
-    }
-    const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
+    const [atkBuf, buf] = await Promise.all([
+      attackPath ? this.cache.getOrLoad(this.ctx, this.vfs, attackPath) : Promise.resolve(null),
+      this.cache.getOrLoad(this.ctx, this.vfs, wavPath),
+    ]);
     if (!buf || !this.ctx || !this.masterGain || this.hornGens.get(kind) !== gen) return;
+
+    const t0 = this.ctx.currentTime;
+    let loopStartAt = t0;
+    if (atkBuf && attackPath) {
+      const prevAtk = this.activeHornAttacks.get(kind);
+      if (prevAtk) this.stopVoice(prevAtk);
+      const atkSrc = this.ctx.createBufferSource();
+      atkSrc.buffer = atkBuf;
+      const atkGain = this.ctx.createGain();
+      atkGain.gain.value = 0.88;
+      atkSrc.connect(atkGain);
+      atkGain.connect(this.masterGain);
+      atkSrc.start(t0);
+      const atkVoice: LoopingVoice = { source: atkSrc, gain: atkGain, path: attackPath };
+      this.activeHornAttacks.set(kind, atkVoice);
+      atkSrc.onended = () => {
+        if (this.activeHornAttacks.get(kind) === atkVoice) {
+          this.activeHornAttacks.delete(kind);
+        }
+        atkSrc.disconnect();
+        atkGain.disconnect();
+      };
+      loopStartAt = t0 + Math.max(0, atkBuf.duration - 0.015);
+    }
+
     const prev = this.activeHorns.get(kind);
     if (prev) this.stopVoice(prev);
 
@@ -528,7 +547,7 @@ export class TrainAudioEngine {
     gain.gain.value = 0.88;
     source.connect(gain);
     gain.connect(this.masterGain);
-    source.start(Math.max(this.ctx.currentTime, loopStartAt));
+    source.start(loopStartAt);
     const voice: LoopingVoice = { source, gain, path: wavPath };
     this.activeHorns.set(kind, voice);
     if (!loop) {
@@ -1409,7 +1428,7 @@ export class TrainAudioEngine {
     this.shoeVoiceLoading = false;
     this.stopVoice(this.shoeVoice);
     this.shoeVoice = null;
-    this.stopHorn();
+    this.stopHorn(undefined, { immediate: true, playRelease: false });
     for (const idx of this.atsVoiceGen.keys()) {
       this.atsVoiceGen.set(idx, (this.atsVoiceGen.get(idx) ?? 0) + 1);
     }
@@ -1435,10 +1454,10 @@ export class TrainAudioEngine {
   }
 
   dispose(): void {
-    for (const t of this.fadeOutTimers) clearTimeout(t);
-    this.fadeOutTimers.clear();
     this.stopAllVehicleLoops();
     this.stopAll3D();
+    for (const t of this.fadeOutTimers) clearTimeout(t);
+    this.fadeOutTimers.clear();
     this.cache.clear();
     if (this.ctx) {
       void this.ctx.close();

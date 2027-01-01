@@ -55,6 +55,18 @@ export interface StationControllerOptions {
 
 const STUCK_IN_DOOR_DELAY_SEC = 4;
 const DOOR_REOPEN_DELAY_SEC = 5;
+const SECONDS_PER_DAY = 86400;
+
+/**
+ * Computes signed time difference `aSec - bSec` wrapped into `[-43200, 43200)` seconds
+ * so schedules crossing midnight (e.g., 23:58:00 -> 00:02:00) remain monotonic.
+ */
+export function signedTimeDiffSec(aSec: number, bSec: number): number {
+  let diff = (aSec - bSec) % SECONDS_PER_DAY;
+  if (diff >= SECONDS_PER_DAY / 2) diff -= SECONDS_PER_DAY;
+  if (diff < -SECONDS_PER_DAY / 2) diff += SECONDS_PER_DAY;
+  return diff;
+}
 
 /**
  * Computes effective minimum dwell time in seconds from `stoppageTimeSec`, `alightingTimeSec`,
@@ -102,11 +114,11 @@ export class StationController {
     if (st) {
       if (st.defaultTimeSec !== null) return st.defaultTimeSec;
       if (st.arrivalTimeSec !== null) return st.arrivalTimeSec;
-      if (st.departureTimeSec !== null) return Math.max(0, st.departureTimeSec - 30);
+      if (st.departureTimeSec !== null) return (st.departureTimeSec - 30 + SECONDS_PER_DAY) % SECONDS_PER_DAY;
     }
     for (const s of this.stations) {
       if (s.defaultTimeSec !== null) return s.defaultTimeSec;
-      if (s.departureTimeSec !== null) return Math.max(0, s.departureTimeSec - 30);
+      if (s.departureTimeSec !== null) return (s.departureTimeSec - 30 + SECONDS_PER_DAY) % SECONDS_PER_DAY;
     }
     return 12 * 3600;
   }
@@ -189,7 +201,8 @@ export class StationController {
       const requiredDwellSec = computeEffectiveMinDwellSec(target) + this.extraDoorDelaySec;
       const minDwellDone = this.dwellElapsedSec >= requiredDwellSec;
       const depTimeReached =
-        target.departureTimeSec === null || this.simTimeSec >= target.departureTimeSec;
+        target.departureTimeSec === null ||
+        signedTimeDiffSec(this.simTimeSec, target.departureTimeSec) >= 0;
       const signalBlocksDeparture =
         (target.signalFlag ?? 0) !== 0 && (currentSignalAspect === 0 || currentSignalAspect === 10);
       this.holdingForSignal = signalBlocksDeparture;
@@ -201,7 +214,9 @@ export class StationController {
         !signalBlocksDeparture
       ) {
         const secsToDep =
-          target.departureTimeSec !== null ? target.departureTimeSec - this.simTimeSec : 0;
+          target.departureTimeSec !== null
+            ? signedTimeDiffSec(target.departureTimeSec, this.simTimeSec)
+            : 0;
         if (secsToDep <= 5) {
           this.departureSoundPlayed = true;
           actions.playRouteSoundKey = target.departureSoundKey;
@@ -239,8 +254,8 @@ export class StationController {
     this.holdingForSignal = false;
 
     if (this.phase === 'ready_to_depart') {
-      // Once train departs with doors closed (> marginMax + 4m), advance to next station
-      if (doorsClosed && offsetM > target.marginMax + 4) {
+      // Advance once train departs with doors closed (> marginMax + 4m), or if train clears station (> 60m) even with doors open
+      if ((doorsClosed && offsetM > target.marginMax + 4) || offsetM > Math.max(60, target.marginMax + 20)) {
         this.currentIndex += 1;
         this.phase = this.currentIndex >= this.stations.length ? 'completed' : 'running';
         this.dwellElapsedSec = 0;
@@ -255,7 +270,9 @@ export class StationController {
     // Running / Approaching / Overrun
     if (!target.isPass && inMargin && isStopped) {
       const arrivalDeltaSec =
-        target.arrivalTimeSec !== null ? Math.round(this.simTimeSec - target.arrivalTimeSec) : null;
+        target.arrivalTimeSec !== null
+          ? Math.round(signedTimeDiffSec(this.simTimeSec, target.arrivalTimeSec))
+          : null;
       this.lastStopRecord = {
         stationKey: target.stationKey,
         name: target.name,
@@ -317,7 +334,9 @@ export class StationController {
       const requiredDwellSec = computeEffectiveMinDwellSec(target) + this.extraDoorDelaySec;
       const byDwell = Math.max(0, requiredDwellSec - this.dwellElapsedSec);
       const byClock =
-        target.departureTimeSec !== null ? Math.max(0, target.departureTimeSec - this.simTimeSec) : 0;
+        target.departureTimeSec !== null
+          ? Math.max(0, signedTimeDiffSec(target.departureTimeSec, this.simTimeSec))
+          : 0;
       dwellRemainingSec = Math.max(byDwell, byClock);
     }
 

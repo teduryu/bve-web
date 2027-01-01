@@ -29,8 +29,11 @@ export interface KeyboardEventLike {
  * - `2`..`9`, `0` -> `AtsKey.D`..`AtsKey.L`.
  * - `F1`..`F4` -> timetable, cab panel, constant-speed, holding-brake toggles.
  */
-export function mapKeyboardEventToBveAction(e: KeyboardEventLike): BveInputAction | null {
-  if (e.ctrlKey || e.altKey || e.metaKey) return null;
+export function mapKeyboardEventToBveAction(
+  e: KeyboardEventLike,
+  ignoreModifiers = true,
+): BveInputAction | null {
+  if (ignoreModifiers && (e.ctrlKey || e.altKey || e.metaKey)) return null;
   if (e.code === 'Space') return { kind: 'ats_key', key: AtsKey.S };
   if (e.key === 'Insert') return { kind: 'ats_key', key: AtsKey.A1 };
   if (e.key === 'Delete') return { kind: 'ats_key', key: AtsKey.A2 };
