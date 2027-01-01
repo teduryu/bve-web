@@ -288,18 +288,36 @@ export class RouteAlignment {
 
       if (i < totalSteps) {
         const nextS = Math.min(this.maxDistance, this.minDistance + (i + 1) * this.step);
-        const ds = nextS - s;
-        const midS = s + ds * 0.5;
-        const kMid = sampleSegments(curvSegs, midS);
-        const gMid = sampleSegments(gradSegs, midS);
-        const pitchMid = Math.atan(gMid / 1000);
-        const yawMid = yaw + kMid * ds * 0.5;
+        // Sub-step RK2 at any curvature/gradient knot strictly inside (s, nextS) to avoid straddling discontinuities
+        const subStops: number[] = [s];
+        for (const seg of curvSegs) {
+          if (seg.d0 > s + 1e-6 && seg.d0 < nextS - 1e-6) subStops.push(seg.d0);
+          if (seg.d1 > s + 1e-6 && seg.d1 < nextS - 1e-6) subStops.push(seg.d1);
+        }
+        for (const seg of gradSegs) {
+          if (seg.d0 > s + 1e-6 && seg.d0 < nextS - 1e-6) subStops.push(seg.d0);
+          if (seg.d1 > s + 1e-6 && seg.d1 < nextS - 1e-6) subStops.push(seg.d1);
+        }
+        subStops.push(nextS);
+        if (subStops.length > 2) subStops.sort((a, b) => a - b);
 
-        const cosPitch = Math.cos(pitchMid);
-        x += ds * cosPitch * Math.sin(yawMid);
-        y += ds * Math.sin(pitchMid);
-        z += ds * cosPitch * Math.cos(yawMid);
-        yaw += kMid * ds;
+        for (let j = 0; j < subStops.length - 1; j++) {
+          const a = subStops[j]!;
+          const b = subStops[j + 1]!;
+          const ds = b - a;
+          if (ds <= 1e-9) continue;
+          const midS = a + ds * 0.5;
+          const kMid = sampleSegments(curvSegs, midS);
+          const gMid = sampleSegments(gradSegs, midS);
+          const pitchMid = Math.atan(gMid / 1000);
+          const yawMid = yaw + kMid * ds * 0.5;
+
+          const cosPitch = Math.cos(pitchMid);
+          x += ds * cosPitch * Math.sin(yawMid);
+          y += ds * Math.sin(pitchMid);
+          z += ds * cosPitch * Math.cos(yawMid);
+          yaw += kMid * ds;
+        }
       }
     }
 
@@ -384,10 +402,22 @@ export class RouteAlignment {
     const rightX = Math.cos(own.yaw);
     const rightZ = -Math.sin(own.yaw);
 
-    // Estimate local heading/pitch delta from finite difference, accounting for curved-track arc-length scale
+    // Estimate local heading/pitch delta using one-sided differences at curve endpoints so slope is not halved
     const dStep = computeLocalDiffStep(xCurve, yCurve, distance, own.curvature);
-    const dxDs = (sampleAxisCurve(xCurve, distance + dStep) - sampleAxisCurve(xCurve, distance - dStep)) / (2 * dStep);
-    const dyDs = (sampleAxisCurve(yCurve, distance + dStep) - sampleAxisCurve(yCurve, distance - dStep)) / (2 * dStep);
+    const sampleAxisSlope = (curve: TrackAxisCurve | undefined): number => {
+      if (!curve || curve.points.length < 2) return 0;
+      const firstD = curve.points[0]!.d;
+      const lastD = curve.points[curve.points.length - 1]!.d;
+      if (distance <= firstD + 1e-6) {
+        return (sampleAxisCurve(curve, firstD + dStep) - sampleAxisCurve(curve, firstD)) / dStep;
+      }
+      if (distance >= lastD - 1e-6) {
+        return (sampleAxisCurve(curve, lastD) - sampleAxisCurve(curve, lastD - dStep)) / dStep;
+      }
+      return (sampleAxisCurve(curve, distance + dStep) - sampleAxisCurve(curve, distance - dStep)) / (2 * dStep);
+    };
+    const dxDs = sampleAxisSlope(xCurve);
+    const dyDs = sampleAxisSlope(yCurve);
     const arcScale = Math.max(0.2, 1 - own.curvature * ox);
 
     return {

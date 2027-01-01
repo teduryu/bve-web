@@ -82,6 +82,16 @@ export function decodeBveText(bytes: Uint8Array): DecodedTextResult {
   const firstLine = peekFirstLineAscii(bytes);
   const headerEncoding = extractHeaderEncoding(firstLine);
 
+  // Check UTF-8 BOM before trusting header encoding (prevents mojibake when re-saved as UTF-8 BOM with stale `:shift_jis`)
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return {
+      text: new TextDecoder('utf-8').decode(bytes),
+      encoding: 'utf-8',
+      headerEncoding,
+      hadFallback: headerEncoding !== null && headerEncoding !== 'utf-8',
+    };
+  }
+
   if (headerEncoding) {
     try {
       const text = new TextDecoder(headerEncoding, { fatal: true }).decode(bytes);

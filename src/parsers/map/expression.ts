@@ -56,8 +56,8 @@ function tokenizeExpr(src: string): ExprTok[] {
       i += 1;
       let str = '';
       while (i < len && src[i] !== quote) {
-        if (src[i] === '\\' && i + 1 < len && src[i + 1] === quote) {
-          str += quote;
+        if (src[i] === '\\' && i + 1 < len && (src[i + 1] === quote || src[i + 1] === '\\')) {
+          str += src[i + 1]!;
           i += 2;
           continue;
         }
