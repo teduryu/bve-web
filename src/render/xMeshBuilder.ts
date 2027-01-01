@@ -269,9 +269,9 @@ async function createOrReuseThreeMaterial(
 
   const threeMat = new THREE.MeshPhongMaterial({
     name: mat?.name || '',
-    color: new THREE.Color(fc[0], fc[1], fc[2]),
-    specular: new THREE.Color(sc[0], sc[1], sc[2]),
-    emissive: new THREE.Color(ec[0], ec[1], ec[2]),
+    color: new THREE.Color().setRGB(fc[0], fc[1], fc[2], THREE.SRGBColorSpace),
+    specular: new THREE.Color().setRGB(sc[0], sc[1], sc[2], THREE.SRGBColorSpace),
+    emissive: new THREE.Color().setRGB(ec[0], ec[1], ec[2], THREE.SRGBColorSpace),
     shininess: Math.max(0, Math.min(256, mat?.power ?? 16)),
     opacity,
     transparent: isBlend,
@@ -378,6 +378,29 @@ export async function buildThreeGroupFromDirectX(
       group.add(await buildFrameNode(child));
     }
     return group;
+  }
+
+  // R2-L11: Pre-fetch all unique texture files in parallel so VfsTextureLoader caches them concurrently.
+  if (options.textureLoader && options.modelPath) {
+    const uniqueTexFiles = new Set<string>();
+    const collectMeshTextures = (m: DirectXMesh): void => {
+      for (const mat of m.materials) {
+        if (mat.textureFilename) uniqueTexFiles.add(mat.textureFilename);
+      }
+    };
+    const collectFrameTextures = (f: DirectXFrame): void => {
+      for (const m of f.meshes) collectMeshTextures(m);
+      for (const child of f.children) collectFrameTextures(child);
+    };
+    for (const m of ir.meshes) collectMeshTextures(m);
+    for (const f of ir.frames) collectFrameTextures(f);
+    if (uniqueTexFiles.size > 0) {
+      await Promise.all(
+        Array.from(uniqueTexFiles).map((texFile) =>
+          options.textureLoader!.loadRelative(options.modelPath!, texFile),
+        ),
+      );
+    }
   }
 
   for (const mesh of ir.meshes) {

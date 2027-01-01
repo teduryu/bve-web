@@ -36,7 +36,8 @@ import type { VirtualFileSystem } from '../vfs/index.ts';
 import { CabPanelRenderer } from './cabPanelRenderer.ts';
 import {
   aiCarToThreeMatrix,
-  deformPutBetweenVertex,
+  computeTrackRelativeXY,
+  deformPutBetweenGeometry,
   placementToThreeMatrix,
   resolveSignalAspectStructureKey,
   trackPoseToThreeMatrix,
@@ -125,6 +126,7 @@ export class RouteViewer3D {
   private desiredBackgroundKey: string | null = null;
   private activeBackgroundObject: THREE.Object3D | null = null;
   private activeBackgroundMaterials: THREE.Material[] = [];
+  private activeBackgroundMaxRadius = 0;
   private alignment: RouteAlignment | null = null;
   private expanded: ExpandedRoutePlacements | null = null;
 
@@ -500,6 +502,7 @@ export class RouteViewer3D {
     this.drawDistanceForward = Math.max(150, Math.min(1500, forwardMeters));
     this.camera.far = Math.max(1200, Math.min(2400, this.drawDistanceForward * 2.0));
     this.camera.updateProjectionMatrix();
+    this.updateBackgroundScale();
     this.updateStreamingWindow();
     this.emitHud(true);
   }
@@ -515,6 +518,9 @@ export class RouteViewer3D {
     const entry = this.routeMap.structures.get(structureKey);
     if (!entry || !this.vfs.has(entry.filePath)) {
       this.modelCache.set(structureKey, null);
+      if (this.desiredBackgroundKey === structureKey) {
+        this.clearBackgroundMesh();
+      }
       return;
     }
 
@@ -540,9 +546,16 @@ export class RouteViewer3D {
         this.applyBackgroundFromCache(structureKey);
       }
       this.updateStreamingWindow();
-    } catch {
+    } catch (err) {
+      console.warn(
+        `[RouteViewer3D] Failed to load .x structure "${structureKey}" (${entry.filePath}):`,
+        err,
+      );
       if (!this.disposed && this.routeGeneration === gen && this.vfs === activeVfs) {
         this.modelCache.set(structureKey, null);
+        if (this.desiredBackgroundKey === structureKey) {
+          this.clearBackgroundMesh();
+        }
       }
     } finally {
       if (this.routeGeneration === gen) {
@@ -617,22 +630,29 @@ export class RouteViewer3D {
       const clone = cached.group.clone(true);
       const ownedGeometries: THREE.BufferGeometry[] = [];
       if (p.putBetweenTrackKey2 !== undefined) {
-        const span = Math.max(1, p.span || 25);
+        let span = p.span > 0 ? p.span : 0;
+        if (span <= 0) {
+          const meshBox = new THREE.Box3().setFromObject(clone);
+          if (!meshBox.isEmpty()) {
+            const bveForwardSpan = -meshBox.min.z;
+            const totalZSpan = meshBox.max.z - meshBox.min.z;
+            span = bveForwardSpan > 0.1 ? bveForwardSpan : totalZSpan > 0.1 ? totalZSpan : 25;
+          } else {
+            span = 25;
+          }
+        }
+        span = Math.max(0.5, span);
         const p1Start = this.alignment.sampleTrackPose(p.trackKey, p.distance);
         const p2Start = this.alignment.sampleTrackPose(p.putBetweenTrackKey2, p.distance);
         const p1End = this.alignment.sampleTrackPose(p.trackKey, p.distance + span);
         const p2End = this.alignment.sampleTrackPose(p.putBetweenTrackKey2, p.distance + span);
 
-        const rightStartX = Math.cos(p1Start.yaw);
-        const rightStartZ = -Math.sin(p1Start.yaw);
-        const startRelX =
-          (p2Start.x - p1Start.x) * rightStartX + (p2Start.z - p1Start.z) * rightStartZ;
-        const startRelY = p2Start.y - p1Start.y;
-
-        const rightEndX = Math.cos(p1End.yaw);
-        const rightEndZ = -Math.sin(p1End.yaw);
-        const endRelX = (p2End.x - p1End.x) * rightEndX + (p2End.z - p1End.z) * rightEndZ;
-        const endRelY = p2End.y - p1End.y;
+        const startRel = computeTrackRelativeXY(p1Start, p2Start, p.tilt);
+        const endRel = computeTrackRelativeXY(p1End, p2End, p.tilt);
+        const startRelX = startRel.relX;
+        const startRelY = startRel.relY;
+        const endRelX = endRel.relX;
+        const endRelY = endRel.relY;
         const flag = p.putBetweenFlag ?? 0;
 
         const needsDeform =
@@ -645,22 +665,7 @@ export class RouteViewer3D {
           clone.traverse((child) => {
             if (child instanceof THREE.Mesh && child.geometry) {
               const geom = child.geometry.clone();
-              const posAttr = geom.getAttribute('position');
-              if (posAttr) {
-                for (let vi = 0; vi < posAttr.count; vi++) {
-                  const [nx, ny] = deformPutBetweenVertex(
-                    posAttr.getX(vi),
-                    posAttr.getY(vi),
-                    posAttr.getZ(vi),
-                    pbParams,
-                  );
-                  posAttr.setX(vi, nx);
-                  posAttr.setY(vi, ny);
-                }
-                posAttr.needsUpdate = true;
-                geom.computeVertexNormals();
-                geom.computeBoundingSphere();
-              }
+              deformPutBetweenGeometry(geom, pbParams);
               child.geometry = geom;
               ownedGeometries.push(geom);
             }
@@ -868,12 +873,26 @@ export class RouteViewer3D {
     }
     this.activeBackgroundMaterials = [];
     this.activeBackgroundKey = null;
+    this.activeBackgroundMaxRadius = 0;
+  }
+
+  private updateBackgroundScale(): void {
+    if (!this.activeBackgroundObject || this.activeBackgroundMaxRadius <= 0) return;
+    const maxAllowed = this.camera.far * 0.85;
+    const scale =
+      this.activeBackgroundMaxRadius > maxAllowed
+        ? maxAllowed / this.activeBackgroundMaxRadius
+        : 1;
+    this.activeBackgroundObject.scale.setScalar(scale);
   }
 
   private applyBackgroundFromCache(structureKey: string): void {
     if (this.activeBackgroundKey === structureKey) return;
     const built = this.modelCache.get(structureKey);
-    if (!built) return;
+    if (!built) {
+      this.clearBackgroundMesh();
+      return;
+    }
 
     this.clearBackgroundMesh();
     const clone = built.group.clone(true);
@@ -890,6 +909,7 @@ export class RouteViewer3D {
             map: phong.map ?? null,
             transparent: phong.transparent ?? false,
             opacity: phong.opacity ?? 1,
+            alphaTest: phong.alphaTest ?? 0,
             side: THREE.DoubleSide,
             fog: false,
             depthTest: false,
@@ -906,10 +926,20 @@ export class RouteViewer3D {
       }
     });
 
+    const bgBox = new THREE.Box3().setFromObject(clone);
+    const bgSphere = new THREE.Sphere();
+    if (!bgBox.isEmpty()) {
+      bgBox.getBoundingSphere(bgSphere);
+      this.activeBackgroundMaxRadius = bgSphere.center.length() + bgSphere.radius;
+    } else {
+      this.activeBackgroundMaxRadius = 0;
+    }
+
     this.backgroundGroup.add(clone);
     this.activeBackgroundObject = clone;
     this.activeBackgroundMaterials = createdMats;
     this.activeBackgroundKey = structureKey;
+    this.updateBackgroundScale();
   }
 
   private updateEnvironment(distance: number): void {
@@ -1160,7 +1190,8 @@ export class RouteViewer3D {
             )
           : { offsetX: 0, offsetY: 0, pitchRad: 0, rollRad: 0 };
       this.updateCameraFromPose(activePose);
-      this.cabPanel?.render(telemetry, dt, {
+      const panelDt = this.mode === 'drive' || this.playing ? dt : 0;
+      this.cabPanel?.render(telemetry, panelDt, {
         cabIlluminance: this.envSampler?.sampleCabIlluminance(this.currentDistance) ?? 1.0,
         simTimeSec: simTimeForWorld,
         timetableStops: this.routeMap?.stationStops,
@@ -1245,6 +1276,11 @@ export class RouteViewer3D {
     this.routeMap = null;
     this.alignment = null;
     this.expanded = null;
+    this.renderer.setClearColor(0x9fc2e6, 1);
+    this.scene.fog = new THREE.FogExp2(0x9fc2e6, 0.0008);
+    this.ambientLight.color.setHex(0xd8e2f0);
+    this.dirLight.color.setHex(0xfffdf5);
+    this.dirLight.position.set(40, 80, 30);
   }
 
   dispose(): void {

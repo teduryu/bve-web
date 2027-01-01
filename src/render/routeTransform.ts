@@ -193,6 +193,144 @@ export function deformPutBetweenVertex(
 }
 
 /**
+ * Projects track 2's world offset relative to track 1 into track 1's local `(right, up)` basis,
+ * accounting for cant (`roll`) and gradient (`pitch`) per `tiltMode`.
+ */
+export function computeTrackRelativeXY(
+  p1: TrackPose,
+  p2: TrackPose,
+  tiltMode = 3,
+): { relX: number; relY: number } {
+  const mat = trackPoseToThreeMatrix(p1, tiltMode);
+  const right = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const back = new THREE.Vector3();
+  mat.extractBasis(right, up, back);
+  const delta = new THREE.Vector3(p2.x - p1.x, p2.y - p1.y, -(p2.z - p1.z));
+  return {
+    relX: delta.dot(right),
+    relY: delta.dot(up),
+  };
+}
+
+/**
+ * Deforms a cloned `BufferGeometry` in-place for BVE `Structure.PutBetween`,
+ * preserving smooth vertex normals via the inverse-transpose deformation Jacobian
+ * and flipping triangle winding where negative `ratioX` mirrors the mesh.
+ */
+export function deformPutBetweenGeometry(
+  geom: THREE.BufferGeometry,
+  params: PutBetweenParams,
+): void {
+  const posAttr = geom.getAttribute('position');
+  if (!posAttr || Math.abs(params.startRelX) < 0.05) return;
+
+  const span = Math.max(0.1, params.span);
+  const normAttr = geom.getAttribute('normal');
+  const origZ = new Float32Array(posAttr.count);
+
+  for (let vi = 0; vi < posAttr.count; vi++) {
+    const vx = posAttr.getX(vi);
+    const vy = posAttr.getY(vi);
+    const vz = posAttr.getZ(vi);
+    origZ[vi] = vz;
+
+    const [nx, ny] = deformPutBetweenVertex(vx, vy, vz, params);
+    posAttr.setX(vi, nx);
+    posAttr.setY(vi, ny);
+
+    if (normAttr) {
+      const zBve = -vz;
+      const t = Math.max(0, Math.min(1, zBve / span));
+      const targetRelX = params.startRelX + (params.endRelX - params.startRelX) * t;
+      const rawRatio = targetRelX / params.startRelX;
+      const a =
+        rawRatio >= 0
+          ? Math.max(0.05, Math.min(5.0, rawRatio))
+          : Math.max(-5.0, Math.min(-0.05, rawRatio));
+      const inT = t > 0 && t < 1;
+      const b = inT ? -vx * ((params.endRelX - params.startRelX) / (params.startRelX * span)) : 0;
+
+      let c = 0;
+      let d = 0;
+      if (params.flag === 0) {
+        const rawU = vx / params.startRelX;
+        const u = Math.max(0, Math.min(1, rawU));
+        const targetRelY = params.startRelY + (params.endRelY - params.startRelY) * t;
+        if (rawU > 0 && rawU < 1) {
+          c = targetRelY / params.startRelX;
+        }
+        if (inT) {
+          d = -u * ((params.endRelY - params.startRelY) / span);
+        }
+      }
+
+      const ox = normAttr.getX(vi);
+      const oy = normAttr.getY(vi);
+      const oz = normAttr.getZ(vi);
+      // Transform normal by (J^-1)^T so smooth vertex normals are preserved
+      const invA = 1 / a;
+      const tnx = ox * invA - oy * (c * invA);
+      const tny = oy;
+      const tnz = -ox * (b * invA) + oy * (b * c * invA - d) + oz;
+      const len = Math.hypot(tnx, tny, tnz);
+      if (len > 1e-8) {
+        normAttr.setXYZ(vi, tnx / len, tny / len, tnz / len);
+      }
+    }
+  }
+
+  // Flip triangle winding for triangles in negative-ratioX regions (crossing tracks)
+  if (params.startRelX * params.endRelX < 0) {
+    const isNegativeRatioAt = (z0: number, z1: number, z2: number): boolean => {
+      const tMid = Math.max(0, Math.min(1, -((z0 + z1 + z2) / 3) / span));
+      const targetMid = params.startRelX + (params.endRelX - params.startRelX) * tMid;
+      return targetMid / params.startRelX < 0;
+    };
+    const index = geom.getIndex();
+    if (index) {
+      for (let i = 0; i + 2 < index.count; i += 3) {
+        const i0 = index.getX(i);
+        const i1 = index.getX(i + 1);
+        const i2 = index.getX(i + 2);
+        if (isNegativeRatioAt(origZ[i0]!, origZ[i1]!, origZ[i2]!)) {
+          index.setX(i + 1, i2);
+          index.setX(i + 2, i1);
+        }
+      }
+      index.needsUpdate = true;
+    } else {
+      const attrNames = Object.keys(geom.attributes);
+      for (let i = 0; i + 2 < posAttr.count; i += 3) {
+        if (isNegativeRatioAt(origZ[i]!, origZ[i + 1]!, origZ[i + 2]!)) {
+          for (const name of attrNames) {
+            const attr = geom.getAttribute(name);
+            if (!attr) continue;
+            const itemSize = attr.itemSize;
+            for (let k = 0; k < itemSize; k++) {
+              const idx1 = (i + 1) * itemSize + k;
+              const idx2 = (i + 2) * itemSize + k;
+              const tmp = attr.array[idx1]!;
+              (attr.array as Float32Array)[idx1] = attr.array[idx2]!;
+              (attr.array as Float32Array)[idx2] = tmp;
+            }
+            attr.needsUpdate = true;
+          }
+        }
+      }
+    }
+  }
+
+  posAttr.needsUpdate = true;
+  if (normAttr) {
+    normAttr.needsUpdate = true;
+  } else {
+    geom.computeVertexNormals();
+  }
+  geom.computeBoundingSphere();
+}
+
+/**
  * Fail-safe BVE signal aspect structure key resolver:
  * 1. Exact aspect match if defined
  * 2. Nearest more-restrictive (lower) defined aspect <= requested aspect

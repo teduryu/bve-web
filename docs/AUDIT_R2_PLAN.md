@@ -75,29 +75,29 @@ Total tracked items: **97** (Critical: 0, High: 13, Medium: 42, Low: 42).
 - [x] `R2-L38` `src/sim/aiTrainManager.ts`: Avoid backward snap on high-speed pass-through waypoints.
 
 ## Phase 4 (PR #29) — DirectX, 3D Renderer, Cab Panel & UI (M:11, L:12 = 23 items)
-- [ ] `R2-M10` `src/render/xMeshBuilder.ts`: Convert `.x` diffuse/specular/emissive colors from sRGB to linear.
-- [ ] `R2-M11` `src/render/routeViewer.ts`: Preserve `alphaTest` on background dome `MeshBasicMaterial`.
-- [ ] `R2-M12` `src/render/routeViewer.ts`: Clear active background mesh when switching to a missing/failed background key.
-- [ ] `R2-M13` `src/render/routeViewer.ts`: Prevent large sky domes from clipping against `camera.far`.
-- [ ] `R2-M14` `src/render/routeViewer.ts` + `routeTransform.ts`: Use mesh-derived `PutBetween` span, preserve smooth normals, guard negative `ratioX` winding, and account for cant.
-- [ ] `R2-M15` `src/render/routeViewer.ts`: Log `.x` parse/load errors instead of silently swallowing.
-- [ ] `R2-M20` `src/main.ts`: Release held gamepad inputs in `releaseAllHeldInputs()` and non-drive `pollGamepad()`.
-- [ ] `R2-M21` `src/main.ts`: Reset stale route station select, slider, and summary on failed route load.
-- [ ] `R2-M22` `src/main.ts`: Catch `runAudit` errors from `scenarioSelect` and commit `currentVfs` only on success.
-- [ ] `R2-M23` `src/main.ts`: Disable `inputWebkitDir` and `inputZip` in `setAuditControlsDisabled(true)`.
-- [ ] `R2-M24` `src/main.ts`: Guard toggle keyboard actions (`O`, `F3`, `F4`, const speed, holding brake) with `!e.repeat`.
-- [ ] `R2-L07` `src/render/textureLoader.ts`: Guard `this.disposed` in `loadRelative` and after `await vfs.readBytes`.
-- [ ] `R2-L09` `src/render/routeViewer.ts`: Reset fog, clearColor, and lights in `clearRoute()`.
-- [ ] `R2-L10` `src/render/xPreviewViewport.ts`: Only set `m.needsUpdate = true` when `m.side` changes.
-- [ ] `R2-L11` `src/render/xMeshBuilder.ts`: Pre-fetch unique model textures in parallel (`Promise.all`).
-- [ ] `R2-L12` `src/parsers/directx/binaryTokenizer.ts`: Warn/abort cleanly on unknown binary `.x` token IDs.
-- [ ] `R2-L20` `src/render/cabPanelRenderer.ts`: Allow `safeDt = 0` while paused so needles do not creep.
-- [ ] `R2-L21` `src/render/cabPanelRenderer.ts`: Right-align timetable departure text and clip station name on narrow widths.
-- [ ] `R2-L22` `src/styles.css`: Prevent `.route-hud` and `.timetable-hud` overlap on narrow viewports.
-- [ ] `R2-L23` `src/main.ts`: Keep `#timetable-hud` hidden when timetable is empty even if `#chk-timetable` is toggled.
-- [ ] `R2-L24` `src/main.ts`: Track playback state in a boolean instead of parsing `btnRoutePlay.textContent`.
-- [ ] `R2-L25` `src/ui/demoLoader.ts`: Encode fixture relative path segments with `encodeURIComponent`.
-- [ ] `R2-L26` `src/main.ts`: Only fire `releaseAtsKey`/`stopHorn` on `keyup` when key/horn was actually held.
+- [x] `R2-M10` `src/render/xMeshBuilder.ts`: Convert `.x` diffuse/specular/emissive colors from sRGB to linear.
+- [x] `R2-M11` `src/render/routeViewer.ts`: Preserve `alphaTest` on background dome `MeshBasicMaterial`.
+- [x] `R2-M12` `src/render/routeViewer.ts`: Clear active background mesh when switching to a missing/failed background key.
+- [x] `R2-M13` `src/render/routeViewer.ts`: Prevent large sky domes from clipping against `camera.far`.
+- [x] `R2-M14` `src/render/routeViewer.ts` + `routeTransform.ts`: Use mesh-derived `PutBetween` span, preserve smooth normals, guard negative `ratioX` winding, and account for cant.
+- [x] `R2-M15` `src/render/routeViewer.ts`: Log `.x` parse/load errors instead of silently swallowing.
+- [x] `R2-M20` `src/main.ts`: Release held gamepad inputs in `releaseAllHeldInputs()` and non-drive `pollGamepad()`.
+- [x] `R2-M21` `src/main.ts`: Reset stale route station select, slider, and summary on failed route load.
+- [x] `R2-M22` `src/main.ts`: Catch `runAudit` errors from `scenarioSelect` and commit `currentVfs` only on success.
+- [x] `R2-M23` `src/main.ts`: Disable `inputWebkitDir` and `inputZip` in `setAuditControlsDisabled(true)`.
+- [x] `R2-M24` `src/main.ts`: Guard toggle keyboard actions (`O`, `F3`, `F4`, const speed, holding brake) with `!e.repeat`.
+- [x] `R2-L07` `src/render/textureLoader.ts`: Guard `this.disposed` in `loadRelative` and after `await vfs.readBytes`.
+- [x] `R2-L09` `src/render/routeViewer.ts`: Reset fog, clearColor, and lights in `clearRoute()`.
+- [x] `R2-L10` `src/render/xPreviewViewport.ts`: Only set `m.needsUpdate = true` when `m.side` changes.
+- [x] `R2-L11` `src/render/xMeshBuilder.ts`: Pre-fetch unique model textures in parallel (`Promise.all`).
+- [x] `R2-L12` `src/parsers/directx/binaryTokenizer.ts`: Warn/abort cleanly on unknown binary `.x` token IDs.
+- [x] `R2-L20` `src/render/cabPanelRenderer.ts`: Allow `safeDt = 0` while paused so needles do not creep.
+- [x] `R2-L21` `src/render/cabPanelRenderer.ts`: Right-align timetable departure text and clip station name on narrow widths.
+- [x] `R2-L22` `src/styles.css`: Prevent `.route-hud` and `.timetable-hud` overlap on narrow viewports.
+- [x] `R2-L23` `src/main.ts`: Keep `#timetable-hud` hidden when timetable is empty even if `#chk-timetable` is toggled.
+- [x] `R2-L24` `src/main.ts`: Track playback state in a boolean instead of parsing `btnRoutePlay.textContent`.
+- [x] `R2-L25` `src/ui/demoLoader.ts`: Encode fixture relative path segments with `encodeURIComponent`.
+- [x] `R2-L26` `src/main.ts`: Only fire `releaseAtsKey`/`stopHorn` on `keyup` when key/horn was actually held.
 
 ## Phase 5 (PR #30) — Audio Engine & Test Suite Hardening (M:5, L:3 = 8 items)
 - [ ] `R2-M38` `src/audio/trainAudioEngine.ts`: Split `this.vfs` into `routeVfs` and `vehicleVfs` to avoid cross-VFS cache wipes and broken route audio.

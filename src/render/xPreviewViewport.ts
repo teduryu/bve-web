@@ -184,8 +184,12 @@ export class XPreviewViewport {
           if (m instanceof THREE.MeshPhongMaterial) {
             m.wireframe = this.wireframe;
             // Preserve DoubleSide on cutout/transparent materials even when doubleSide toggle is off
-            m.side = this.doubleSide || m.transparent || m.alphaTest > 0 ? THREE.DoubleSide : THREE.FrontSide;
-            m.needsUpdate = true;
+            const nextSide =
+              this.doubleSide || m.transparent || m.alphaTest > 0 ? THREE.DoubleSide : THREE.FrontSide;
+            if (m.side !== nextSide) {
+              m.side = nextSide;
+              m.needsUpdate = true;
+            }
           }
         }
       }
