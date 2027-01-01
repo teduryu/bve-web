@@ -168,13 +168,15 @@ export function tokenizeDirectXBinary(body: Uint8Array, floatBits: 32 | 64): XTo
       const str = decodeDirectXBinaryString(body.subarray(offset, offset + len));
       offset += len;
       tokens.push({ kind: 'string', value: str, line: tokenIndex });
-      // Binary TOKEN_STRING is followed by a 2-byte terminator token (TOKEN_SEMICOLON or TOKEN_COMMA)
+      // Binary TOKEN_STRING is normally followed by a 2-byte terminator token (TOKEN_SEMICOLON or TOKEN_COMMA);
+      // peek first so a following TOKEN_CBRACE or other token is never consumed and desynchronized.
       if (ensure(2)) {
         const term = view.getUint16(offset, true);
-        offset += 2;
         if (term === TOKEN_COMMA) {
+          offset += 2;
           tokens.push({ kind: 'comma', value: ',', line: tokenIndex });
-        } else {
+        } else if (term === TOKEN_SEMICOLON) {
+          offset += 2;
           tokens.push({ kind: 'semi', value: ';', line: tokenIndex });
         }
       }

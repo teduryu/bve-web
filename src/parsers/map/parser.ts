@@ -3,6 +3,7 @@ import {
   createSeededRng,
   evaluateMapExpr,
   hashStringSeed,
+  isEscapedQuote,
   splitMapArgs,
   type ExprEnv,
   type ExprValue,
@@ -56,7 +57,7 @@ function stripComments(text: string): string {
     for (let i = 0; i < line.length; i++) {
       const ch = line[i]!;
       if (quote) {
-        if (ch === quote && line[i - 1] !== '\\') quote = null;
+        if (ch === quote && !isEscapedQuote(line, i)) quote = null;
         continue;
       }
       if (ch === "'" || ch === '"') {
@@ -83,7 +84,7 @@ function splitStatements(body: string): string[] {
     const ch = body[i]!;
     if (quote) {
       current += ch;
-      if (ch === quote && body[i - 1] !== '\\') quote = null;
+      if (ch === quote && !isEscapedQuote(body, i)) quote = null;
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -114,7 +115,7 @@ function isSingleQuotedLiteral(s: string): boolean {
   const q = s[0];
   if (q !== "'" && q !== '"') return false;
   for (let i = 1; i < s.length - 1; i++) {
-    if (s[i] === q && s[i - 1] !== '\\') {
+    if (s[i] === q && !isEscapedQuote(s, i)) {
       return false;
     }
   }
@@ -287,7 +288,7 @@ export async function parseRouteMapFromVfs(
       }
 
       // 2. Variable assignment: $foo = expr
-      const varMatch = /^\$([a-zA-Z0-9_]+)\s*=\s*(.+)$/.exec(stmt);
+      const varMatch = /^\$([^\s()+\-*/%,;'"#$=]+)\s*=\s*(.+)$/.exec(stmt);
       if (varMatch?.[1] && varMatch[2] !== undefined) {
         env.variables.set(varMatch[1].toLowerCase(), evaluateMapExpr(varMatch[2], env));
         continue;

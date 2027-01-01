@@ -21,8 +21,20 @@ export class AudioBufferLruCache {
   private readonly maxEntries: number;
   private readonly map = new Map<string, CacheEntry>();
   private readonly inflight = new Map<string, Promise<AudioBuffer | null>>();
+  private readonly vfsIds = new WeakMap<VirtualFileSystem, number>();
+  private nextVfsId = 1;
+  private clearGen = 0;
   private totalBytes = 0;
   private evictions = 0;
+
+  private getScopedKey(vfs: VirtualFileSystem, vfsPath: string): string {
+    let id = this.vfsIds.get(vfs);
+    if (id === undefined) {
+      id = this.nextVfsId++;
+      this.vfsIds.set(vfs, id);
+    }
+    return `vfs#${id}:${vfsPath.toLowerCase()}`;
+  }
 
   constructor(maxBytes = 48 * 1024 * 1024, maxEntries = 64) {
     this.maxBytes = Math.max(1024 * 1024, maxBytes);
@@ -73,34 +85,41 @@ export class AudioBufferLruCache {
     vfs: VirtualFileSystem,
     vfsPath: string,
   ): Promise<AudioBuffer | null> {
-    const normKey = vfsPath.toLowerCase();
-    const cached = this.getSync(normKey);
+    const scopedKey = this.getScopedKey(vfs, vfsPath);
+    const cached = this.getSync(scopedKey);
     if (cached !== undefined) return cached;
 
-    const pending = this.inflight.get(normKey);
+    const pending = this.inflight.get(scopedKey);
     if (pending) return pending;
 
     if (!vfs.has(vfsPath)) {
-      this.put(normKey, null, 0);
+      this.put(scopedKey, null, 0);
       return null;
     }
 
+    const gen = this.clearGen;
     const task = (async (): Promise<AudioBuffer | null> => {
       try {
         const bytes = await vfs.readBytes(vfsPath);
         const copy = bytes.slice().buffer;
         const decoded = await ctx.decodeAudioData(copy);
-        this.put(normKey, decoded);
+        if (this.clearGen === gen) {
+          this.put(scopedKey, decoded);
+        }
         return decoded;
       } catch {
-        this.put(normKey, null, 0);
+        if (this.clearGen === gen) {
+          this.put(scopedKey, null, 0);
+        }
         return null;
       } finally {
-        this.inflight.delete(normKey);
+        if (this.clearGen === gen) {
+          this.inflight.delete(scopedKey);
+        }
       }
     })();
 
-    this.inflight.set(normKey, task);
+    this.inflight.set(scopedKey, task);
     return task;
   }
 
@@ -119,6 +138,7 @@ export class AudioBufferLruCache {
   }
 
   clear(): void {
+    this.clearGen += 1;
     this.map.clear();
     this.inflight.clear();
     this.totalBytes = 0;

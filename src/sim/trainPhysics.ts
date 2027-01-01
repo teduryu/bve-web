@@ -588,8 +588,12 @@ export class TrainPhysicsEngine {
     let airSupplementActive = false;
 
     if (this.params.brakeControlType === 'cl') {
-      const clBc = Math.min(
+      const clMaxBcPa = Math.min(
         maxAllowedBcPa,
+        this.params.maxBcPressurePa * (isEb ? Math.max(1, requestedRate) : 1) * loadScale,
+      );
+      const clBc = Math.min(
+        clMaxBcPa,
         Math.max(0, (pneu.bpNormalPa - this.bpPressurePa) * pneu.brakeCylinderRatio) * loadScale,
       );
       targetMotorBcPa = clBc;
@@ -837,9 +841,15 @@ export class TrainPhysicsEngine {
 
     // V-09: Longitudinal jerk limit (applies to controlled traction/service-brake acceleration; EB bypasses)
     const jerkLimit = this.params.control.jerkLimitMs3;
+    const dirForCtrl =
+      Math.abs(this.speedMs) >= 1e-4
+        ? Math.sign(this.speedMs)
+        : tractionN !== 0
+          ? Math.sign(tractionN)
+          : 1;
+    // Signed control acceleration in the travel/command direction (+ = accelerate in dirForCtrl, - = brake)
+    const rawCtrlAccel = (dirForCtrl * tractionN - brakeMagN) / effMassKg;
     if (jerkLimit !== null && jerkLimit > 0 && !isEb) {
-      const dirForCtrl = Math.abs(this.speedMs) >= 1e-4 ? Math.sign(this.speedMs) : Math.sign(tractionN || 1);
-      const rawCtrlAccel = (tractionN - dirForCtrl * brakeMagN) / effMassKg;
       const maxDelta = jerkLimit * safeDt;
       const diff = rawCtrlAccel - this.filteredControlAccelMs2;
       if (Math.abs(diff) <= maxDelta) {
@@ -847,18 +857,17 @@ export class TrainPhysicsEngine {
       } else {
         this.filteredControlAccelMs2 += Math.sign(diff) * maxDelta;
       }
-      // Adjust traction/brake to match jerk-limited controlled acceleration
-      const limitedForceN = this.filteredControlAccelMs2 * effMassKg;
-      if (limitedForceN >= 0) {
-        tractionN = limitedForceN;
+      // Reconstruct directional traction and opposing brake magnitude preserving sign in reverse
+      const limitedSignedForceN = this.filteredControlAccelMs2 * effMassKg;
+      if (limitedSignedForceN >= 0) {
+        tractionN = dirForCtrl * limitedSignedForceN;
         brakeMagN = 0;
       } else {
         tractionN = 0;
-        brakeMagN = Math.abs(limitedForceN);
+        brakeMagN = -limitedSignedForceN;
       }
     } else {
-      const dirForCtrl = Math.abs(this.speedMs) >= 1e-4 ? Math.sign(this.speedMs) : Math.sign(tractionN || 1);
-      this.filteredControlAccelMs2 = (tractionN - dirForCtrl * brakeMagN) / effMassKg;
+      this.filteredControlAccelMs2 = rawCtrlAccel;
     }
 
     this.lastBreakdown = {

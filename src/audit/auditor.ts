@@ -443,13 +443,10 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
   const binaryOrZipX = directX.byFormat.bin + directX.byFormat.tzip + directX.byFormat.bzip;
   if (binaryOrZipX > 0) {
     warnings.push({
-      severity: 'warn',
+      severity: 'info',
       category: 'model',
-      message: `バイナリ/圧縮形式の DirectX .x が ${binaryOrZipX} 件含まれています（bin: ${directX.byFormat.bin}, tzip: ${directX.byFormat.tzip}, bzip: ${directX.byFormat.bzip}）。`,
+      message: `バイナリ/圧縮形式の DirectX .x が ${binaryOrZipX} 件含まれています（bin: ${directX.byFormat.bin}, tzip: ${directX.byFormat.tzip}, bzip: ${directX.byFormat.bzip} — 展開対応済み）。`,
     });
-    recommendations.push(
-      'バイナリ/圧縮 .x が検出されました。テキスト .x で大半を先行表示しつつ、必要に応じて bin 展開を追加してください。',
-    );
   }
 
   if (assets.texturesByExt['.dds']) {
@@ -473,7 +470,7 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
     warnings.push({
       severity: 'info',
       category: 'syntax',
-      message: 'Structure.PutBetween が使用されています。MS1 ではスキップ/警告とし、後続フェーズで頂点変形を実装します。',
+      message: 'Structure.PutBetween が使用されています（軌道間頂点変形に対応済み）。',
     });
   }
 
@@ -513,8 +510,6 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
     readinessTier = 'bveex_detected';
   } else if (hasScenarioAts) {
     readinessTier = 'custom_ats_dll_present';
-  } else if (binaryOrZipX > 0 && directX.byFormat.txt === 0) {
-    readinessTier = 'needs_binary_x_priority';
   }
 
   if (recommendations.length === 0) {

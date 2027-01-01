@@ -34,6 +34,7 @@ export class XPreviewViewport {
   private wireframe = false;
   private doubleSide = true;
   private rafId = 0;
+  private loadGeneration = 0;
   private disposed = false;
 
   constructor(container: HTMLElement) {
@@ -102,21 +103,42 @@ export class XPreviewViewport {
   };
 
   async loadModel(vfs: VirtualFileSystem, modelPath: string): Promise<PreviewLoadSummary> {
+    const gen = ++this.loadGeneration;
     if (this.activeVfs !== vfs) {
       this.activeTextureLoader?.dispose();
       this.activeTextureLoader = new VfsTextureLoader(vfs);
       this.activeVfs = vfs;
     }
+    const loader = this.activeTextureLoader!;
 
     const bytes = await vfs.readBytes(modelPath);
+    if (this.disposed || this.loadGeneration !== gen) {
+      return {
+        modelPath,
+        meshCount: 0,
+        vertexCount: 0,
+        triangleCount: 0,
+        materialCount: 0,
+        loadedTextureCount: 0,
+        warnings: [],
+      };
+    }
     const ir = parseDirectXText(bytes);
     const built = await buildThreeGroupFromDirectX(ir, {
       modelPath,
-      textureLoader: this.activeTextureLoader!,
+      textureLoader: loader,
       doubleSide: this.doubleSide,
     });
+    if (this.disposed || this.loadGeneration !== gen) {
+      built.dispose();
+      return {
+        modelPath,
+        ...built.stats,
+        warnings: built.warnings,
+      };
+    }
 
-    this.clearModel();
+    this.disposeActiveModel();
     this.activeModel = built;
     this.applyMaterialFlags();
     this.scene.add(built.group);
@@ -129,12 +151,17 @@ export class XPreviewViewport {
     };
   }
 
-  clearModel(): void {
+  private disposeActiveModel(): void {
     if (this.activeModel) {
       this.scene.remove(this.activeModel.group);
       this.activeModel.dispose();
       this.activeModel = null;
     }
+  }
+
+  clearModel(): void {
+    this.loadGeneration += 1;
+    this.disposeActiveModel();
   }
 
   setWireframe(enabled: boolean): void {
