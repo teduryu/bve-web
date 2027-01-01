@@ -24,7 +24,7 @@ export function decodeDirectXBytes(bytes: Uint8Array): DecodedXText {
 
 function isIdentStart(ch: string): boolean {
   const code = ch.charCodeAt(0);
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || ch === '_';
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || ch === '_' || code >= 0x80;
 }
 
 function isIdentPart(ch: string): boolean {
@@ -34,7 +34,8 @@ function isIdentPart(ch: string): boolean {
     (code >= 97 && code <= 122) ||
     (code >= 48 && code <= 57) ||
     ch === '_' ||
-    ch === '-'
+    ch === '-' ||
+    code >= 0x80
   );
 }
 

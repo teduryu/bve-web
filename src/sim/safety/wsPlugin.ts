@@ -107,6 +107,7 @@ export class WsSafetyPlugin implements ISafetyPlugin {
       const ws = new WebSocket(url);
       this.ws = ws;
       ws.onopen = () => {
+        if (this.ws !== ws) return;
         this.inFlightElapse = false;
         this.lastElapseSentAtMs = 0;
         this.lastResponseAtMs = Date.now();
@@ -115,6 +116,7 @@ export class WsSafetyPlugin implements ISafetyPlugin {
         this.replayStateToBridge();
       };
       ws.onmessage = (ev) => {
+        if (this.ws !== ws) return;
         try {
           const msg = JSON.parse(String(ev.data)) as WsElapseResponse;
           if (msg.type === 'elapse_result' && msg.handles) {
@@ -146,10 +148,12 @@ export class WsSafetyPlugin implements ISafetyPlugin {
         }
       };
       ws.onerror = () => {
+        if (this.ws !== ws) return;
         this.inFlightElapse = false;
         this.setStatus('error');
       };
       ws.onclose = () => {
+        if (this.ws !== ws) return;
         this.ws = null;
         this.lastHandles = null;
         this.lastPanel = null;
@@ -290,10 +294,12 @@ export class WsSafetyPlugin implements ISafetyPlugin {
     this.staleFallbackActive = false;
 
     if (this.lastPanel) {
-      panel.set(this.lastPanel);
+      const len = Math.min(panel.length, this.lastPanel.length);
+      panel.set(this.lastPanel.subarray(0, len));
     }
     if (this.pendingSound) {
-      sound.set(this.pendingSound);
+      const len = Math.min(sound.length, this.pendingSound.length);
+      sound.set(this.pendingSound.subarray(0, len));
       this.pendingSound = null;
     } else {
       sound.fill(ATS_SOUND_CONTINUE);

@@ -826,8 +826,8 @@ export class TrainPhysicsEngine {
         this.params.control.reAdhesionFactor,
         this.reAdhesionScale - 2.5 * safeDt,
       );
-      const kineticCapN = maxTractionAdhesionN * 0.72 * this.reAdhesionScale;
-      tractionN = Math.sign(tractionN) * Math.min(Math.abs(tractionN), kineticCapN);
+      const kineticCapN = maxTractionAdhesionN * 0.72;
+      tractionN = Math.sign(tractionN) * Math.min(Math.abs(tractionN) * this.reAdhesionScale, kineticCapN);
     } else {
       this.wheelSlip = false;
       // Smoothly recover re-adhesion torque allowance once back below adhesion limit

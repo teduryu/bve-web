@@ -271,7 +271,7 @@ export class RouteAlignment {
       const c = sampleSegments(cantSegs, s);
       const gPermille = sampleSegments(gradSegs, s);
       const pitch = Math.atan(gPermille / 1000);
-      const roll = Math.atan(c / this.gauge);
+      const roll = Math.asin(Math.max(-1, Math.min(1, c / this.gauge)));
 
       samples.push({
         s,
@@ -397,7 +397,7 @@ export class RouteAlignment {
       z: own.z + rightZ * ox,
       yaw: own.yaw + Math.atan(dxDs / arcScale),
       pitch: own.pitch + Math.atan(dyDs / arcScale),
-      roll: Math.atan(cant / this.gauge),
+      roll: Math.asin(Math.max(-1, Math.min(1, cant / this.gauge))),
       cant,
     };
   }

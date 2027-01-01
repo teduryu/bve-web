@@ -234,10 +234,12 @@ export function resolveDigitalNumberFrame(
  * Quantizes a `PanelDigitalGauge` value by its `Step` interval.
  */
 export function quantizeGaugeValue(rawVal: number, min: number, max: number, step: number): number {
-  const clamped = Math.max(Math.min(min, max), Math.min(Math.max(min, max), rawVal));
+  const lo = Math.min(min, max);
+  const hi = Math.max(min, max);
+  const clamped = Math.max(lo, Math.min(hi, rawVal));
   if (!Number.isFinite(step) || step <= 0) return clamped;
   const steps = Math.floor((clamped - min) / step);
-  return min + steps * step;
+  return Math.max(lo, Math.min(hi, min + steps * step));
 }
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -407,12 +409,14 @@ export function evaluatePanelSubject(
     case 'ms':
       return ms;
     case 'constspeed':
+    case 'csc':
       return (extra?.constSpeed ?? t.constSpeedActive) ? 1 : 0;
     case 'holdingbrake':
       return (extra?.holdingBrake ?? t.holdingBrakeActive) ? 1 : 0;
     default: {
-      if (s.startsWith('ats')) {
-        const idx = Number.parseInt(s.slice(3), 10);
+      const atsMatch = /^ats(\d+)$/.exec(s);
+      if (atsMatch) {
+        const idx = Number.parseInt(atsMatch[1]!, 10);
         if (Number.isInteger(idx) && idx >= 0 && t.atsPanel && idx < t.atsPanel.length) {
           return t.atsPanel[idx] ?? 0;
         }
@@ -764,7 +768,7 @@ export class CabPanelRenderer {
 
     ctx.save();
     ctx.strokeStyle = el.color;
-    ctx.lineWidth = 6;
+    ctx.lineWidth = Math.max(2, Math.min(8, el.radius * 0.14));
     ctx.beginPath();
     ctx.arc(el.x, el.y, el.radius, startRad, endRad, endRad < startRad);
     ctx.stroke();
@@ -792,6 +796,9 @@ export class CabPanelRenderer {
 
     const illum = Math.max(0, Math.min(1, cabIlluminance));
     ctx.save();
+    ctx.beginPath();
+    ctx.rect(el.x, el.y, el.width, el.height);
+    ctx.clip();
     ctx.fillStyle = illum < 0.5 ? 'rgba(20, 26, 36, 0.88)' : 'rgba(248, 250, 252, 0.92)';
     ctx.strokeStyle = illum < 0.5 ? '#475569' : '#334155';
     ctx.lineWidth = 1.5;

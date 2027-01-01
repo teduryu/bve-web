@@ -199,6 +199,7 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
         params.control.brakeDelayDownSec = d;
       } else if (key === 'delayup' || key === 'brakedelayup') {
         params.control.brakeDelayUpSec = Math.max(0, parseNum(val, params.control.brakeDelayUpSec));
+        params.brakeLeverDelaySec = params.control.brakeDelayUpSec;
       } else if (key === 'delaydown' || key === 'brakedelaydown') {
         params.control.brakeDelayDownSec = Math.max(0, parseNum(val, params.control.brakeDelayDownSec));
       } else if (key === 'jerklimit' || key === 'maxjerk') {
@@ -263,6 +264,7 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
         params.control.powerDelayDownSec = d;
       } else if (key === 'delayup' || key === 'powerdelayup') {
         params.control.powerDelayUpSec = Math.max(0, parseNum(val, params.control.powerDelayUpSec));
+        params.powerLeverDelaySec = params.control.powerDelayUpSec;
       } else if (key === 'delaydown' || key === 'powerdelaydown') {
         params.control.powerDelayDownSec = Math.max(0, parseNum(val, params.control.powerDelayDownSec));
       } else if (key === 'regenerationlimit') {
@@ -301,5 +303,11 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
     params.bcPressureRates = rates;
   }
 
+  if (params.compressorLowerPa >= params.compressorUpperPa) {
+    const lo = Math.min(params.compressorLowerPa, params.compressorUpperPa);
+    const hi = Math.max(params.compressorLowerPa, params.compressorUpperPa);
+    params.compressorLowerPa = lo;
+    params.compressorUpperPa = Math.max(hi, lo + 20000);
+  }
   return params;
 }

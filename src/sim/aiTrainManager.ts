@@ -195,21 +195,30 @@ export class AiTrainManager {
         rt.headDistanceM += def.direction * rt.speedMs * safeDt;
       }
 
-      // Mark oncoming trains finished once well behind player (regardless of running or dwelling)
+      // Mark trains finished once well out of range past final waypoint
       if (def.direction < 0 && rt.headDistanceM < playerDistanceM - DESPAWN_BEHIND_M) {
         rt.phase = 'finished';
         continue;
       }
+      if (
+        def.direction > 0 &&
+        rt.nextStopIdx >= def.stops.length &&
+        Math.abs(rt.headDistanceM - playerDistanceM) > DESPAWN_BEHIND_M * 4
+      ) {
+        rt.phase = 'finished';
+        continue;
+      }
 
-      // Emit visible articulated cars
+      // Emit visible articulated cars (pad visibility window by car span to prevent edge popping)
       const minVis = playerDistanceM - behindM;
       const maxVis = playerDistanceM + forwardM;
       const cars: readonly AiTrainCar[] = def.cars;
       for (let i = 0; i < cars.length; i++) {
         const car = cars[i]!;
+        const pad = Math.abs(car.span || 20);
         // For oncoming trains (dir=-1), car offsets trail behind the head in +distance direction
         const carDist = rt.headDistanceM + car.distance * def.direction;
-        if (carDist >= minVis && carDist <= maxVis) {
+        if (carDist >= minVis - pad && carDist <= maxVis + pad) {
           visibleCars.push({
             instanceKey: `${def.key}#${i}`,
             trainKey: def.key,

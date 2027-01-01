@@ -115,6 +115,8 @@ export class RouteViewer3D {
 
   private vfs: VirtualFileSystem | null = null;
   private routeGeneration = 0;
+  private vehicleGeneration = 0;
+  private readonly pointerAbort = new AbortController();
   private textureLoader: VfsTextureLoader | null = null;
   private routeMap: ParsedRouteMap | null = null;
   private envSampler: RouteEnvironmentSampler | null = null;
@@ -228,6 +230,7 @@ export class RouteViewer3D {
 
   private bindPointerLook(): void {
     const dom = this.renderer.domElement;
+    const { signal } = this.pointerAbort;
     dom.style.cursor = 'grab';
     dom.addEventListener('pointerdown', (e) => {
       this.dragging = true;
@@ -235,7 +238,7 @@ export class RouteViewer3D {
       this.lastPointerY = e.clientY;
       dom.style.cursor = 'grabbing';
       dom.setPointerCapture(e.pointerId);
-    });
+    }, { signal });
     dom.addEventListener('pointermove', (e) => {
       if (!this.dragging) return;
       const dx = e.clientX - this.lastPointerX;
@@ -244,14 +247,14 @@ export class RouteViewer3D {
       this.lastPointerY = e.clientY;
       this.lookYawOffset = Math.max(-Math.PI * 0.75, Math.min(Math.PI * 0.75, this.lookYawOffset - dx * 0.004));
       this.lookPitchOffset = Math.max(-0.7, Math.min(0.6, this.lookPitchOffset - dy * 0.003));
-    });
+    }, { signal });
     const endDrag = () => {
       this.dragging = false;
       dom.style.cursor = 'grab';
     };
-    dom.addEventListener('pointerup', endDrag);
-    dom.addEventListener('pointercancel', endDrag);
-    dom.addEventListener('dblclick', () => this.resetViewOffset());
+    dom.addEventListener('pointerup', endDrag, { signal });
+    dom.addEventListener('pointercancel', endDrag, { signal });
+    dom.addEventListener('dblclick', () => this.resetViewOffset(), { signal });
   }
 
   resetViewOffset(): void {
@@ -270,6 +273,9 @@ export class RouteViewer3D {
   }
 
   async loadVehicle(vfs: VirtualFileSystem, spec: LoadedVehicleSpec | null): Promise<void> {
+    const vehGen = ++this.vehicleGeneration;
+    this.cabVibration.reset();
+    this.lastCabVib = { offsetX: 0, offsetY: 0, pitchRad: 0, rollRad: 0 };
     this.physics = new TrainPhysicsEngine(spec ?? undefined);
     this.physics.reset(this.currentDistance, true);
     this.standardSafety.setPanelMapper(detectSafetyPanelMapper(spec?.panel));
@@ -284,6 +290,7 @@ export class RouteViewer3D {
       z: -vp.z,
     };
     await this.cabPanel?.loadPanel(vfs, spec?.panel ?? null);
+    if (this.disposed || this.vehicleGeneration !== vehGen) return;
     this.syncCameraWithPanelLayout();
 
     if (this.alignment) {
@@ -409,7 +416,6 @@ export class RouteViewer3D {
     this.syncSafetyVehicleSpec();
     this.stationController = new StationController(map.stationStops);
     this.stationController.resetToDistance(this.currentDistance);
-    this.aiTrainManager.reset(this.currentDistance);
     this.aiTrainManager = new AiTrainManager(map.aiTrains);
     this.aiTrainManager.reset(this.currentDistance);
     this.playing = false;
@@ -464,6 +470,8 @@ export class RouteViewer3D {
       this.alignment.minDistance,
       Math.min(this.alignment.maxDistance, distance),
     );
+    this.cabVibration.reset();
+    this.lastCabVib = { offsetX: 0, offsetY: 0, pitchRad: 0, rollRad: 0 };
     this.physics.reset(this.currentDistance, this.mode === 'drive');
     this.signalManager?.reset(this.currentDistance);
     this.stationController.resetToDistance(this.currentDistance);
@@ -1228,6 +1236,8 @@ export class RouteViewer3D {
 
   dispose(): void {
     this.disposed = true;
+    this.vehicleGeneration += 1;
+    this.pointerAbort.abort();
     cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
     this.safetyPlugin.disconnect();

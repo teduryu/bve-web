@@ -131,7 +131,12 @@ function evalStringOrRaw(raw: string | undefined, env: ExprEnv): string {
     return trimmed.slice(1, -1).trim();
   }
 
-  if (trimmed.startsWith('$') || trimmed.startsWith("'") || trimmed.startsWith('"')) {
+  if (
+    trimmed.startsWith('$') ||
+    trimmed.startsWith("'") ||
+    trimmed.startsWith('"') ||
+    trimmed.includes('+')
+  ) {
     return String(evaluateMapExpr(trimmed, env)).trim();
   }
 
@@ -315,10 +320,10 @@ export async function parseRouteMapFromVfs(
     const statements = splitStatements(body);
 
     for (const stmt of statements) {
-      // 1. include 'path' or include path
-      const incMatch = /^include\s+['"]?([^'"]+?)['"]?$/i.exec(stmt);
+      // 1. include 'path', include path, or include $var
+      const incMatch = /^include\s+(.+)$/i.exec(stmt);
       if (incMatch?.[1]) {
-        const target = incMatch[1].trim();
+        const target = evalStringOrRaw(incMatch[1].trim(), env);
         if (target.includes('[[BveEx::NOMPI]]') || target.includes('[[AtsEx::NOMPI]]')) {
           continue;
         }

@@ -245,8 +245,8 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
         this.atcDingPending = true;
       }
       if (this.mode === 'ATS-P' && signal > 0) {
+        // Clear stop-pattern target when signal clears, but keep Type 4 immediate stop latched until B1 reset
         this.atspBeaconStopTargetM = null;
-        this.atspImmediateStop = false;
       }
       this.prevSignalAspect = this.signalAspect;
       this.signalAspect = signal;

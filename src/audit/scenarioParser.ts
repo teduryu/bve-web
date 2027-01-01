@@ -29,12 +29,22 @@ export interface ParsedVehicleConfig {
 }
 
 function stripComment(line: string): string {
-  const hashIdx = line.indexOf('#');
-  const semiIdx = line.indexOf(';');
-  let cut = line.length;
-  if (hashIdx !== -1) cut = Math.min(cut, hashIdx);
-  if (semiIdx !== -1) cut = Math.min(cut, semiIdx);
-  return line.slice(0, cut).trim();
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#' || ch === ';') {
+      return line.slice(0, i).trim();
+    }
+  }
+  return line.trim();
 }
 
 export function parseWeightedPaths(value: string): WeightedPath[] {

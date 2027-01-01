@@ -96,6 +96,17 @@ export function decompressDirectXMszip(payload: Uint8Array): Uint8Array {
     const sig0 = payload[offset + 4];
     const sig1 = payload[offset + 5];
     if (sig0 !== 0x43 || sig1 !== 0x4b) {
+      // Allow trailing zero padding, but reject corrupt non-zero data after valid blocks
+      let hasNonZero = false;
+      for (let i = offset; i < payload.length; i++) {
+        if (payload[i] !== 0) {
+          hasNonZero = true;
+          break;
+        }
+      }
+      if (hasNonZero) {
+        throw new Error(`DirectX MSZIP stream corrupted at offset ${offset}: expected CK block header.`);
+      }
       break;
     }
     const dataStart = offset + 6;
