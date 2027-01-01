@@ -6,9 +6,17 @@ import {
   type VehicleSoundConfig,
 } from '../parsers/vehicle/index.ts';
 import type { TrackPose } from '../route/index.ts';
-import { ATS_SOUND_PLAY, ATS_SOUND_PLAYLOOPING, ATS_SOUND_STOP, type TrainTelemetrySnapshot } from '../sim/index.ts';
+import {
+  ATS_SOUND_CONTINUE,
+  ATS_SOUND_PLAY,
+  ATS_SOUND_PLAYLOOPING,
+  ATS_SOUND_STOP,
+  type TrainTelemetrySnapshot,
+} from '../sim/index.ts';
 import type { VirtualFileSystem } from '../vfs/index.ts';
 import { AudioBufferLruCache, type AudioCacheStats } from './audioBufferCache.ts';
+
+export type HornKind = 'primary' | 'secondary' | 'music';
 
 interface LoopingVoice {
   source: AudioBufferSourceNode;
@@ -22,6 +30,153 @@ interface ActiveSound3DVoice {
   source: AudioBufferSourceNode;
   panner: PannerNode;
   gain: GainNode;
+}
+
+/**
+ * Converts a BVE `atsplugin.h` sound command into linear gain (`A-01`):
+ * - `ATS_SOUND_STOP` (`-10000`) -> `0`
+ * - `-9999..-1` -> DirectSound attenuation in hundredths of a dB: `10^(cmd / 2000) * baseGain`
+ * - `ATS_SOUND_PLAYLOOPING` (`0`) / `ATS_SOUND_PLAY` (`1`) -> `baseGain`
+ * - `ATS_SOUND_CONTINUE` (`2`) -> `null` (keep current gain/state)
+ */
+export function atsSoundCommandToLinearGain(cmd: number, baseGain = 0.65): number | null {
+  if (cmd === ATS_SOUND_CONTINUE) return null;
+  if (cmd <= ATS_SOUND_STOP) return 0;
+  if (cmd < 0) {
+    // DirectSound attenuation: -10000..-1 in 1/100 dB -> 10^(dB/20) = 10^(cmd/2000)
+    return baseGain * Math.pow(10, cmd / 2000);
+  }
+  return baseGain;
+}
+
+/**
+ * Computes continuous `MotorNoise` target gain and `playbackRate` (`A-05`):
+ * - Smooth continuous gain from `0 A` upward (no lower step jump)
+ * - Independent `[Brake]` volume/frequency tables (does not fall back to `[Power]` when omitted)
+ * - Relaxed `playbackRate` upper bound (`32x`) for high-speed VVVF harmonics
+ */
+export function computeMotorNoiseGainAndPitch(
+  currentA: number,
+  speedKmh: number,
+  chIdx: number,
+  motorNoise: MotorNoiseConfig,
+  maxGain = 0.38,
+): { targetVol: number; pitch: number } {
+  const isPowering = currentA > 0.1;
+  const isRegenBraking = currentA < -0.1;
+
+  const volTable = isPowering
+    ? motorNoise.powerVolume
+    : isRegenBraking
+      ? motorNoise.brakeVolume
+      : null;
+  const freqTable = isPowering
+    ? motorNoise.powerFrequency
+    : isRegenBraking
+      ? motorNoise.brakeFrequency
+      : null;
+
+  const intensity = isPowering
+    ? Math.min(1, Math.abs(currentA) / 120)
+    : isRegenBraking
+      ? Math.min(1, Math.abs(currentA) / 70)
+      : 0;
+
+  const targetVol =
+    volTable && intensity > 0.001
+      ? Math.max(0, sampleMotorNoiseChannel(volTable.channels.get(chIdx), speedKmh, 'volume')) *
+        intensity *
+        maxGain
+      : 0;
+
+  const rawPitch = freqTable
+    ? sampleMotorNoiseChannel(freqTable.channels.get(chIdx), speedKmh, 'frequency')
+    : 1;
+  const pitch = Math.max(0.05, Math.min(32, rawPitch > 0.02 ? rawPitch : 0.05));
+
+  return { targetVol, pitch };
+}
+
+/**
+ * Selects the BVE `[Brake]` air release clip based on actual BC pressure (`A-07`).
+ */
+export function selectBrakeReleaseClip(
+  brakeSound: VehicleSoundConfig['brake'],
+  brakeNotch: number,
+  prevBcKpa: number,
+  maxBcKpa = 300,
+): string | undefined {
+  if (brakeNotch === 0) {
+    return brakeSound.bcReleaseFull ?? brakeSound.bcRelease;
+  }
+  const highThresholdKpa = Math.max(180, maxBcKpa * 0.6);
+  if (prevBcKpa >= highThresholdKpa) {
+    return brakeSound.bcReleaseHigh ?? brakeSound.bcRelease;
+  }
+  return brakeSound.bcRelease;
+}
+
+/**
+ * Resolves the door open/close WAV clip and stereo pan (`-1` left .. `+1` right) from `doorSide` (`A-14`).
+ */
+export function resolveDoorSoundAndPan(
+  doorSound: VehicleSoundConfig['door'],
+  doorsClosed: boolean,
+  doorSide: number,
+): { clip: string | undefined; pan: number } {
+  if (doorSide > 0) {
+    return {
+      clip: doorsClosed
+        ? doorSound.closeRight ?? doorSound.closeLeft
+        : doorSound.openRight ?? doorSound.openLeft,
+      pan: 0.75,
+    };
+  }
+  if (doorSide < 0) {
+    return {
+      clip: doorsClosed
+        ? doorSound.closeLeft ?? doorSound.closeRight
+        : doorSound.openLeft ?? doorSound.openRight,
+      pan: -0.75,
+    };
+  }
+  return {
+    clip: doorsClosed
+      ? doorSound.closeLeft ?? doorSound.closeRight
+      : doorSound.openLeft ?? doorSound.openRight,
+    pan: 0,
+  };
+}
+
+/**
+ * Collects distance-keyed route events crossed between `prevDist` and `currDist`
+ * during either forward OR low-speed reverse movement (`A-02`, `A-18`),
+ * ignoring stationary frames or large scrubber teleports (`|delta| > maxStepM`).
+ */
+export function collectCrossedDistanceEvents<T extends { distance: number }>(
+  events: readonly T[],
+  prevDist: number,
+  currDist: number,
+  maxStepM = 25,
+): T[] {
+  const delta = currDist - prevDist;
+  if (delta === 0 || Math.abs(delta) > maxStepM) return [];
+
+  const hit: T[] = [];
+  if (delta > 0) {
+    for (const ev of events) {
+      if (ev.distance > prevDist && ev.distance <= currDist) {
+        hit.push(ev);
+      }
+    }
+  } else {
+    for (const ev of events) {
+      if (ev.distance < prevDist && ev.distance >= currDist) {
+        hit.push(ev);
+      }
+    }
+  }
+  return hit;
 }
 
 function findActiveIndex(
@@ -41,11 +196,14 @@ function findActiveIndex(
 }
 
 /**
- * Web Audio BVE 5/6 Sound Engine (MS3):
- * - Continuous `MotorNoise` (power/regen VVVF pitch + volume interpolation across channels)
- * - Continuous `RollingNoise` & curve `FlangeNoise`
- * - Cab & pneumatic one-shots (notch clicks, brake release air, reverser, door, compressor, horn)
- * - Route `Sound[key].Play()` distance triggers & `Sound3D[key].Put(x, y)` spatial PannerNode streaming
+ * Web Audio BVE 5/6 Sound Engine (MS3 / MS9):
+ * - Continuous `MotorNoise` (continuous power/independent brake VVVF pitch + volume interpolation)
+ * - Clickless crossfaded `RollingNoise` & curve `FlangeNoise`
+ * - `JointNoise` (`[Switch]`) & bidirectional `Sound.Play()` triggers
+ * - Cab & pneumatic one-shots (notch clicks, BC-pressure brake release, reverser, stereo-panned doors,
+ *   chained compressor attack->loop->release, breaker, hold-loop & release horn)
+ * - `atsplugin.h` `[Ats]` dB-attenuated & generation-guarded plugin sounds
+ * - `Sound3D[key].Put(x, y)` spatial PannerNode streaming
  */
 export class TrainAudioEngine {
   private ctx: AudioContext | null = null;
@@ -56,20 +214,32 @@ export class TrainAudioEngine {
   private routeMap: ParsedRouteMap | null = null;
   private vehicleSound: VehicleSoundConfig | null = null;
   private motorNoise: MotorNoiseConfig | null = null;
+  private maxBcKpa = 300;
 
   private muted = false;
   private masterVolume = 0.75;
 
-  // Continuous voices
+  // Continuous voices & async generation guards
   private readonly motorVoices = new Map<number, LoopingVoice>();
   private readonly loadingMotorChannels = new Set<number>();
   private runVoice: LoopingVoice | null = null;
   private activeRunIndex = -1;
+  private runVoiceGen = 0;
   private flangeVoice: LoopingVoice | null = null;
   private activeFlangeIndex = -1;
+  private flangeVoiceGen = 0;
   private compressorVoice: LoopingVoice | null = null;
   private compressorWasRunning = false;
+  private compressorGen = 0;
+
+  // Hold-loop horn voices
+  private readonly activeHorns = new Map<HornKind, LoopingVoice>();
+  private readonly hornGens = new Map<HornKind, number>();
+
+  // ATS plugin sound voices with generation guards & target gain tracking
   private readonly atsVoices = new Map<number, LoopingVoice>();
+  private readonly atsVoiceGen = new Map<number, number>();
+  private readonly atsTargetGain = new Map<number, number>();
   private readonly loadingAtsSounds = new Set<number>();
 
   // Route 3D voices (keyed by placement index)
@@ -83,6 +253,7 @@ export class TrainAudioEngine {
   private prevDoorsClosed: boolean | null = null;
   private prevDistanceM: number | null = null;
   private prevMrKpa: number | null = null;
+  private prevBcKpa: number | null = null;
 
   get isMuted(): boolean {
     return this.muted;
@@ -99,7 +270,9 @@ export class TrainAudioEngine {
   /** Must be called from a user gesture (click/keydown) to satisfy browser autoplay policy. */
   unlock(): void {
     if (typeof window === 'undefined') return;
-    const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     if (!this.ctx) {
@@ -146,11 +319,13 @@ export class TrainAudioEngine {
     if (vfs) this.vfs = vfs;
     this.vehicleSound = spec?.sound ?? null;
     this.motorNoise = spec?.motorNoise ?? null;
+    this.maxBcKpa = spec ? spec.parameters.maxBcPressurePa / 1000 : 300;
     this.prevPowerNotch = null;
     this.prevBrakeNotch = null;
     this.prevReverser = null;
     this.prevDoorsClosed = null;
     this.prevMrKpa = null;
+    this.prevBcKpa = null;
     this.compressorWasRunning = false;
     if (this.ctx && this.ctx.state === 'running') {
       this.preloadMotorVoices();
@@ -166,22 +341,101 @@ export class TrainAudioEngine {
     }
   }
 
-  playHorn(kind: 'primary' | 'secondary' = 'primary'): void {
+  /** Plays a one-shot horn blast (e.g. from UI click button). */
+  playHorn(kind: HornKind = 'primary'): void {
     this.unlock();
-    const path =
-      kind === 'secondary'
-        ? this.vehicleSound?.horn.secondary ?? this.vehicleSound?.horn.primary
-        : this.vehicleSound?.horn.primary ?? this.vehicleSound?.horn.secondary;
-    if (path) {
-      void this.playOneShot(path, 0.9);
+    const { attack } = this.resolveHornPaths(kind);
+    if (attack) {
+      void this.playOneShot(attack, 0.9);
     }
   }
 
   /**
-   * Advances continuous audio synthesis (motor, rolling, flange, compressor) and triggers
-   * cab/route/3D sound events based on the latest train telemetry and track pose.
+   * Starts a held horn (`A-08`): loops while key/button is held down,
+   * using dedicated `*Loop` WAV when defined or looping the primary/secondary WAV.
    */
-  update(telemetry: TrainTelemetrySnapshot, pose: TrackPose): void {
+  startHorn(kind: HornKind = 'primary'): void {
+    this.unlock();
+    if (this.activeHorns.has(kind)) return;
+    const { attack, loop } = this.resolveHornPaths(kind);
+    const clipPath = loop ?? attack;
+    if (!clipPath) return;
+
+    const gen = (this.hornGens.get(kind) ?? 0) + 1;
+    this.hornGens.set(kind, gen);
+    void this.startHornLoop(kind, clipPath, gen, kind !== 'music');
+  }
+
+  /** Stops a held horn (`A-08`) and plays its optional release clip. */
+  stopHorn(kind?: HornKind): void {
+    const kinds: HornKind[] = kind ? [kind] : ['primary', 'secondary', 'music'];
+    for (const k of kinds) {
+      const nextGen = (this.hornGens.get(k) ?? 0) + 1;
+      this.hornGens.set(k, nextGen);
+      const voice = this.activeHorns.get(k);
+      if (voice) {
+        this.fadeOutAndStopVoice(voice, 0.04);
+        this.activeHorns.delete(k);
+        const { release } = this.resolveHornPaths(k);
+        if (release) {
+          void this.playOneShot(release, 0.85);
+        }
+      }
+    }
+  }
+
+  private resolveHornPaths(kind: HornKind): {
+    attack?: string;
+    loop?: string;
+    release?: string;
+  } {
+    const h = this.vehicleSound?.horn;
+    if (!h) return {};
+    if (kind === 'secondary') {
+      return {
+        attack: h.secondary ?? h.primary,
+        loop: h.secondaryLoop ?? h.secondary ?? h.primaryLoop ?? h.primary,
+        release: h.secondaryRelease ?? h.primaryRelease,
+      };
+    }
+    if (kind === 'music') {
+      return { attack: h.music ?? h.primary };
+    }
+    return {
+      attack: h.primary ?? h.secondary,
+      loop: h.primaryLoop ?? h.primary ?? h.secondaryLoop ?? h.secondary,
+      release: h.primaryRelease ?? h.secondaryRelease,
+    };
+  }
+
+  private async startHornLoop(
+    kind: HornKind,
+    wavPath: string,
+    gen: number,
+    loop: boolean,
+  ): Promise<void> {
+    if (!this.ctx || !this.masterGain || !this.vfs) return;
+    const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
+    if (!buf || !this.ctx || !this.masterGain || this.hornGens.get(kind) !== gen) return;
+    const prev = this.activeHorns.get(kind);
+    if (prev) this.stopVoice(prev);
+
+    const source = this.ctx.createBufferSource();
+    source.buffer = buf;
+    source.loop = loop;
+    const gain = this.ctx.createGain();
+    gain.gain.value = 0.88;
+    source.connect(gain);
+    gain.connect(this.masterGain);
+    source.start();
+    this.activeHorns.set(kind, { source, gain, path: wavPath });
+  }
+
+  /**
+   * Advances continuous audio synthesis (motor, rolling, flange, compressor) and triggers
+   * cab/route/3D sound events based on the latest train telemetry, track pose, and platform door side.
+   */
+  update(telemetry: TrainTelemetrySnapshot, pose: TrackPose, doorSide = -1): void {
     if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vfs) {
       // Keep tracking state transitions even while locked so unlocking doesn't fire stale bursts
       this.syncPrevState(telemetry);
@@ -192,7 +446,7 @@ export class TrainAudioEngine {
     const speedKmh = Math.abs(telemetry.speedKmh);
 
     // 1. One-shot cab & pneumatic transitions
-    this.handleCabTransitions(telemetry);
+    this.handleCabTransitions(telemetry, doorSide);
 
     // 2. MotorNoise (VVVF / traction & regen)
     this.updateMotorNoise(telemetry, speedKmh, now);
@@ -200,8 +454,8 @@ export class TrainAudioEngine {
     // 3. RollingNoise & FlangeNoise
     this.updateRollingAndFlange(telemetry, pose, speedKmh, now);
 
-    // 4. Route distance triggers (Sound[key].Play()) & Sound3D spatial streaming
-    this.updateRouteTriggers(telemetry);
+    // 4. Route distance triggers (Sound[key].Play(), JointNoise.Play()) & Sound3D spatial streaming
+    this.updateRouteTriggers(telemetry, speedKmh);
     this.updateSound3D(telemetry.distanceM, now);
 
     this.syncPrevState(telemetry);
@@ -214,13 +468,14 @@ export class TrainAudioEngine {
     this.prevDoorsClosed = t.doorsClosed;
     this.prevDistanceM = t.distanceM;
     this.prevMrKpa = t.mrKpa;
+    this.prevBcKpa = t.bcKpa;
   }
 
-  private handleCabTransitions(t: TrainTelemetrySnapshot): void {
+  private handleCabTransitions(t: TrainTelemetrySnapshot, doorSide: number): void {
     const snd = this.vehicleSound;
     if (!snd) return;
 
-    // Power notch click
+    // Power notch click & [Breaker] on/off
     if (this.prevPowerNotch !== null && t.powerNotch !== this.prevPowerNotch) {
       let clip: string | undefined;
       if (t.powerNotch === 0) clip = snd.masterController.min ?? snd.masterController.down;
@@ -230,9 +485,15 @@ export class TrainAudioEngine {
         clip = snd.masterController.down ?? snd.masterController.min;
       }
       if (clip) void this.playOneShot(clip, 0.55);
+
+      if (this.prevPowerNotch === 0 && t.powerNotch > 0 && snd.breaker.on) {
+        void this.playOneShot(snd.breaker.on, 0.5);
+      } else if (this.prevPowerNotch > 0 && t.powerNotch === 0 && snd.breaker.off) {
+        void this.playOneShot(snd.breaker.off, 0.5);
+      }
     }
 
-    // Brake handle click & pneumatic release air
+    // Brake handle click & BC-pressure pneumatic release air (`A-07`)
     if (this.prevBrakeNotch !== null && t.brakeNotch !== this.prevBrakeNotch) {
       let handleClip: string | undefined;
       if (t.brakeNotch === 0) handleClip = snd.brakeHandle.min ?? snd.brakeHandle.release;
@@ -241,15 +502,15 @@ export class TrainAudioEngine {
       else handleClip = snd.brakeHandle.release;
       if (handleClip) void this.playOneShot(handleClip, 0.55);
 
-      if (t.brakeNotch < this.prevBrakeNotch) {
-        let airClip: string | undefined;
-        if (t.brakeNotch === 0) {
-          airClip = snd.brake.bcReleaseFull ?? snd.brake.bcRelease;
-        } else if (this.prevBrakeNotch >= 5) {
-          airClip = snd.brake.bcReleaseHigh ?? snd.brake.bcRelease;
-        } else {
-          airClip = snd.brake.bcRelease;
-        }
+      if (t.isEmergencyBrake && snd.brake.emergency) {
+        void this.playOneShot(snd.brake.emergency, 0.72);
+      } else if (t.brakeNotch < this.prevBrakeNotch) {
+        const airClip = selectBrakeReleaseClip(
+          snd.brake,
+          t.brakeNotch,
+          this.prevBcKpa ?? t.bcKpa,
+          this.maxBcKpa,
+        );
         if (airClip) void this.playOneShot(airClip, 0.65);
       }
     }
@@ -260,42 +521,68 @@ export class TrainAudioEngine {
       if (clip) void this.playOneShot(clip, 0.6);
     }
 
-    // Doors
+    // Doors with stereo panning tied to platform `doorSide` (`A-14`)
     if (this.prevDoorsClosed !== null && t.doorsClosed !== this.prevDoorsClosed) {
-      const clip = t.doorsClosed
-        ? snd.door.closeLeft ?? snd.door.closeRight
-        : snd.door.openLeft ?? snd.door.openRight;
-      if (clip) void this.playOneShot(clip, 0.7);
+      const { clip, pan } = resolveDoorSoundAndPan(snd.door, t.doorsClosed, doorSide);
+      if (clip) void this.playOneShot(clip, 0.7, pan);
     }
 
-    // Air compressor (detect MR rising)
+    // Air compressor chained playback: Attack -> Loop -> Release (`A-07`)
     const mrRising = this.prevMrKpa !== null && t.mrKpa > this.prevMrKpa + 0.05;
     if (mrRising && !this.compressorWasRunning) {
       this.compressorWasRunning = true;
-      if (snd.compressor.attack) void this.playOneShot(snd.compressor.attack, 0.45);
-      if (snd.compressor.loop) void this.startCompressorLoop(snd.compressor.loop);
+      const gen = ++this.compressorGen;
+      void this.startCompressorSequence(snd.compressor.attack, snd.compressor.loop, gen);
     } else if (!mrRising && this.compressorWasRunning) {
       this.compressorWasRunning = false;
-      this.stopVoice(this.compressorVoice);
+      this.compressorGen += 1;
+      this.fadeOutAndStopVoice(this.compressorVoice, 0.04);
       this.compressorVoice = null;
       if (snd.compressor.release) void this.playOneShot(snd.compressor.release, 0.45);
     }
   }
 
-  private async startCompressorLoop(path: string): Promise<void> {
+  private async startCompressorSequence(
+    attackPath: string | undefined,
+    loopPath: string | undefined,
+    gen: number,
+  ): Promise<void> {
     if (!this.ctx || !this.masterGain || !this.vfs || !this.compressorWasRunning) return;
-    const buf = await this.cache.getOrLoad(this.ctx, this.vfs, path);
-    if (!buf || !this.ctx || !this.masterGain || !this.compressorWasRunning) return;
+
+    let loopDelaySec = 0;
+    if (attackPath) {
+      const atkBuf = await this.cache.getOrLoad(this.ctx, this.vfs, attackPath);
+      if (!this.ctx || !this.masterGain || !this.compressorWasRunning || this.compressorGen !== gen) {
+        return;
+      }
+      if (atkBuf) {
+        const atkSrc = this.ctx.createBufferSource();
+        atkSrc.buffer = atkBuf;
+        const atkGain = this.ctx.createGain();
+        atkGain.gain.value = 0.42;
+        atkSrc.connect(atkGain);
+        atkGain.connect(this.masterGain);
+        atkSrc.start();
+        loopDelaySec = Math.max(0, atkBuf.duration - 0.02);
+      }
+    }
+
+    if (!loopPath) return;
+    const loopBuf = await this.cache.getOrLoad(this.ctx, this.vfs, loopPath);
+    if (!loopBuf || !this.ctx || !this.masterGain || !this.compressorWasRunning || this.compressorGen !== gen) {
+      return;
+    }
+
     this.stopVoice(this.compressorVoice);
     const source = this.ctx.createBufferSource();
-    source.buffer = buf;
+    source.buffer = loopBuf;
     source.loop = true;
     const gain = this.ctx.createGain();
     gain.gain.value = 0.35;
     source.connect(gain);
     gain.connect(this.masterGain);
-    source.start();
-    this.compressorVoice = { source, gain, path };
+    source.start(this.ctx.currentTime + loopDelaySec);
+    this.compressorVoice = { source, gain, path: loopPath };
   }
 
   private updateMotorNoise(t: TrainTelemetrySnapshot, speedKmh: number, now: number): void {
@@ -303,50 +590,25 @@ export class TrainAudioEngine {
     const mn = this.motorNoise;
     if (!snd || !mn || snd.motor.size === 0) return;
 
-    const isPowering = t.currentA > 2.0;
-    const isRegenBraking = t.currentA < -2.0;
-
-    const volTable = isPowering
-      ? mn.powerVolume
-      : isRegenBraking
-        ? mn.brakeVolume ?? mn.powerVolume
-        : null;
-    const freqTable = isPowering
-      ? mn.powerFrequency
-      : isRegenBraking
-        ? mn.brakeFrequency ?? mn.powerFrequency
-        : null;
-
-    const intensity = isPowering
-      ? Math.min(1, 0.3 + 0.7 * Math.min(1, Math.abs(t.currentA) / 120))
-      : isRegenBraking
-        ? Math.min(0.95, 0.35 + 0.65 * Math.min(1, Math.abs(t.currentA) / 70))
-        : 0;
-
     for (const [chIdx, wavPath] of snd.motor) {
-      const targetVol =
-        volTable && intensity > 0.01
-          ? Math.max(0, sampleMotorNoiseChannel(volTable.channels.get(chIdx), speedKmh, 'volume')) *
-            intensity *
-            0.38
-          : 0;
+      const { targetVol, pitch } = computeMotorNoiseGainAndPitch(
+        t.currentA,
+        speedKmh,
+        chIdx,
+        mn,
+      );
 
       const voice = this.motorVoices.get(chIdx);
       if (!voice) {
-        if (targetVol > 0.005 && !this.loadingMotorChannels.has(chIdx)) {
+        if (targetVol > 0.002 && !this.loadingMotorChannels.has(chIdx)) {
           void this.ensureMotorVoice(chIdx, wavPath);
         }
         continue;
       }
 
-      const rawPitch = freqTable
-        ? sampleMotorNoiseChannel(freqTable.channels.get(chIdx), speedKmh, 'frequency')
-        : 1;
-      const pitch = Math.max(0.05, Math.min(8, rawPitch > 0.02 ? rawPitch : 0.05));
-
       // Snap playbackRate immediately when fading in from silence to avoid pitch-glide chirps
-      const wasSilent = (voice.lastTargetVol ?? 0) < 0.002;
-      if (wasSilent && targetVol >= 0.002) {
+      const wasSilent = (voice.lastTargetVol ?? 0) < 0.001;
+      if (wasSilent && targetVol >= 0.001) {
         voice.source.playbackRate.cancelScheduledValues(now);
         voice.source.playbackRate.setValueAtTime(pitch, now);
       } else {
@@ -389,7 +651,7 @@ export class TrainAudioEngine {
     const snd = this.vehicleSound;
     if (!snd) return;
 
-    // RollingNoise
+    // RollingNoise with clickless crossfade (`A-16`)
     if (snd.run.size > 0) {
       const desiredIdx = this.routeMap
         ? findActiveIndex(this.routeMap.rollingNoiseChanges, t.distanceM)
@@ -397,7 +659,8 @@ export class TrainAudioEngine {
       const resolvedPath = snd.run.get(desiredIdx) ?? snd.run.values().next().value;
       if (resolvedPath && this.activeRunIndex !== desiredIdx) {
         this.activeRunIndex = desiredIdx;
-        void this.switchRunVoice(resolvedPath);
+        const gen = ++this.runVoiceGen;
+        void this.switchRunVoice(resolvedPath, gen);
       }
       if (this.runVoice) {
         const gainVal = speedKmh > 0.5 ? Math.min(0.55, (speedKmh / 50) * 0.45) : 0;
@@ -407,7 +670,7 @@ export class TrainAudioEngine {
       }
     }
 
-    // FlangeNoise on tight curves (|R| < ~830m)
+    // FlangeNoise on tight curves with clickless crossfade (`A-16`)
     if (snd.flange.size > 0) {
       const desiredFlangeIdx = this.routeMap
         ? findActiveIndex(this.routeMap.flangeNoiseChanges, t.distanceM)
@@ -421,7 +684,8 @@ export class TrainAudioEngine {
 
       if (flangePath && this.activeFlangeIndex !== desiredFlangeIdx) {
         this.activeFlangeIndex = desiredFlangeIdx;
-        void this.switchFlangeVoice(flangePath);
+        const gen = ++this.flangeVoiceGen;
+        void this.switchFlangeVoice(flangePath, gen);
       }
       if (this.flangeVoice) {
         this.flangeVoice.gain.gain.setTargetAtTime(flangeTarget, now, 0.08);
@@ -429,12 +693,20 @@ export class TrainAudioEngine {
     }
   }
 
-  private async switchRunVoice(path: string): Promise<void> {
+  private async switchRunVoice(path: string, gen: number): Promise<void> {
     if (!this.ctx || !this.masterGain || !this.vfs) return;
     const activeSound = this.vehicleSound;
     const buf = await this.cache.getOrLoad(this.ctx, this.vfs, path);
-    if (!buf || !this.ctx || !this.masterGain || this.vehicleSound !== activeSound) return;
-    this.stopVoice(this.runVoice);
+    if (
+      !buf ||
+      !this.ctx ||
+      !this.masterGain ||
+      this.vehicleSound !== activeSound ||
+      this.runVoiceGen !== gen
+    ) {
+      return;
+    }
+    const oldVoice = this.runVoice;
     const source = this.ctx.createBufferSource();
     source.buffer = buf;
     source.loop = true;
@@ -444,14 +716,23 @@ export class TrainAudioEngine {
     gain.connect(this.masterGain);
     source.start();
     this.runVoice = { source, gain, path };
+    this.fadeOutAndStopVoice(oldVoice, 0.08);
   }
 
-  private async switchFlangeVoice(path: string): Promise<void> {
+  private async switchFlangeVoice(path: string, gen: number): Promise<void> {
     if (!this.ctx || !this.masterGain || !this.vfs) return;
     const activeSound = this.vehicleSound;
     const buf = await this.cache.getOrLoad(this.ctx, this.vfs, path);
-    if (!buf || !this.ctx || !this.masterGain || this.vehicleSound !== activeSound) return;
-    this.stopVoice(this.flangeVoice);
+    if (
+      !buf ||
+      !this.ctx ||
+      !this.masterGain ||
+      this.vehicleSound !== activeSound ||
+      this.flangeVoiceGen !== gen
+    ) {
+      return;
+    }
+    const oldVoice = this.flangeVoice;
     const source = this.ctx.createBufferSource();
     source.buffer = buf;
     source.loop = true;
@@ -461,18 +742,35 @@ export class TrainAudioEngine {
     gain.connect(this.masterGain);
     source.start();
     this.flangeVoice = { source, gain, path };
+    this.fadeOutAndStopVoice(oldVoice, 0.08);
   }
 
-  private updateRouteTriggers(t: TrainTelemetrySnapshot): void {
+  private updateRouteTriggers(t: TrainTelemetrySnapshot, speedKmh: number): void {
     if (!this.routeMap || this.prevDistanceM === null) return;
-    const delta = t.distanceM - this.prevDistanceM;
-    // Ignore stationary frames or large distance scrubber teleports
-    if (delta <= 0 || delta > 25) return;
 
-    for (const trig of this.routeMap.soundTriggers) {
-      if (trig.distance > this.prevDistanceM && trig.distance <= t.distanceM) {
-        const path = this.routeMap.sounds.get(trig.soundKey);
-        if (path) void this.playOneShot(path, 0.7);
+    // Route `Sound[key].Play()` triggers (forward + low-speed reverse, `A-18`)
+    const crossedSounds = collectCrossedDistanceEvents(
+      this.routeMap.soundTriggers,
+      this.prevDistanceM,
+      t.distanceM,
+    );
+    for (const trig of crossedSounds) {
+      const path = this.routeMap.sounds.get(trig.soundKey);
+      if (path) void this.playOneShot(path, 0.7);
+    }
+
+    // `JointNoise.Play(idx)` -> vehicle `[Switch]` sound triggers (`A-02`)
+    if (this.vehicleSound && this.vehicleSound.switch.size > 0 && this.routeMap.jointNoises.length > 0) {
+      const crossedJoints = collectCrossedDistanceEvents(
+        this.routeMap.jointNoises,
+        this.prevDistanceM,
+        t.distanceM,
+      );
+      const jointVol = 0.35 + 0.45 * Math.min(1, speedKmh / 60);
+      for (const jn of crossedJoints) {
+        const wavPath =
+          this.vehicleSound.switch.get(jn.index) ?? this.vehicleSound.switch.get(0);
+        if (wavPath) void this.playOneShot(wavPath, jointVol);
       }
     }
   }
@@ -562,8 +860,11 @@ export class TrainAudioEngine {
   }
 
   /**
-   * Executes `atsplugin.h` sound commands (`ATS_SOUND_PLAY`, `ATS_SOUND_PLAYLOOPING`, `ATS_SOUND_STOP`)
-   * against the vehicle's `[Ats]` WAV map.
+   * Executes `atsplugin.h` sound commands against the vehicle's `[Ats]` WAV map (`A-01`):
+   * - `ATS_SOUND_STOP` (`-10000`) stops & invalidates in-flight async loads via generation counter
+   * - `-9999..-1` loops with DirectSound dB attenuation (`10^(cmd / 2000)`)
+   * - `ATS_SOUND_PLAYLOOPING` (`0`) loops at nominal gain
+   * - `ATS_SOUND_PLAY` (`1`) triggers one-shot
    */
   updatePluginSounds(soundCommands: Int32Array): void {
     if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vfs || !this.vehicleSound) {
@@ -572,10 +873,15 @@ export class TrainAudioEngine {
     const atsMap = this.vehicleSound.ats;
     if (atsMap.size === 0) return;
 
+    const now = this.ctx.currentTime;
     const len = Math.min(256, soundCommands.length);
     for (let idx = 0; idx < len; idx++) {
       const cmd = soundCommands[idx]!;
-      if (cmd === ATS_SOUND_STOP) {
+      if (cmd === ATS_SOUND_CONTINUE) continue;
+
+      if (cmd <= ATS_SOUND_STOP) {
+        this.atsVoiceGen.set(idx, (this.atsVoiceGen.get(idx) ?? 0) + 1);
+        this.atsTargetGain.delete(idx);
         const existing = this.atsVoices.get(idx);
         if (existing) {
           this.stopVoice(existing);
@@ -586,26 +892,43 @@ export class TrainAudioEngine {
         if (wavPath) {
           void this.playOneShot(wavPath, 0.72);
         }
-      } else if (cmd === ATS_SOUND_PLAYLOOPING) {
-        const wavPath = atsMap.get(idx);
-        if (wavPath && !this.atsVoices.has(idx) && !this.loadingAtsSounds.has(idx)) {
-          void this.startAtsLoop(idx, wavPath);
+      } else if (cmd === ATS_SOUND_PLAYLOOPING || (cmd >= -9999 && cmd <= -1)) {
+        const targetGain = atsSoundCommandToLinearGain(cmd, 0.65) ?? 0.65;
+        this.atsTargetGain.set(idx, targetGain);
+        const existing = this.atsVoices.get(idx);
+        if (existing) {
+          existing.gain.gain.setTargetAtTime(targetGain, now, 0.02);
+        } else {
+          const wavPath = atsMap.get(idx);
+          if (wavPath && !this.loadingAtsSounds.has(idx)) {
+            const gen = (this.atsVoiceGen.get(idx) ?? 0) + 1;
+            this.atsVoiceGen.set(idx, gen);
+            void this.startAtsLoop(idx, wavPath, gen);
+          }
         }
       }
     }
   }
 
-  private async startAtsLoop(idx: number, wavPath: string): Promise<void> {
+  private async startAtsLoop(idx: number, wavPath: string, gen: number): Promise<void> {
     if (!this.ctx || !this.masterGain || !this.vfs) return;
     this.loadingAtsSounds.add(idx);
     try {
       const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
-      if (!buf || !this.ctx || !this.masterGain || this.atsVoices.has(idx)) return;
+      if (
+        !buf ||
+        !this.ctx ||
+        !this.masterGain ||
+        this.atsVoiceGen.get(idx) !== gen ||
+        this.atsVoices.has(idx)
+      ) {
+        return;
+      }
       const source = this.ctx.createBufferSource();
       source.buffer = buf;
       source.loop = true;
       const gain = this.ctx.createGain();
-      gain.gain.value = 0.65;
+      gain.gain.value = this.atsTargetGain.get(idx) ?? 0.65;
       source.connect(gain);
       gain.connect(this.masterGain);
       source.start();
@@ -626,7 +949,7 @@ export class TrainAudioEngine {
     }
   }
 
-  private async playOneShot(vfsPath: string, volume: number): Promise<void> {
+  private async playOneShot(vfsPath: string, volume: number, pan = 0): Promise<void> {
     if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vfs) return;
     const buf = await this.cache.getOrLoad(this.ctx, this.vfs, vfsPath);
     if (!buf || !this.ctx || !this.masterGain) return;
@@ -635,8 +958,39 @@ export class TrainAudioEngine {
     const gain = this.ctx.createGain();
     gain.gain.value = volume;
     source.connect(gain);
-    gain.connect(this.masterGain);
+    if (pan !== 0 && typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = Math.max(-1, Math.min(1, pan));
+      gain.connect(panner);
+      panner.connect(this.masterGain);
+    } else {
+      gain.connect(this.masterGain);
+    }
     source.start();
+  }
+
+  private fadeOutAndStopVoice(voice: LoopingVoice | null, fadeSec: number): void {
+    if (!voice) return;
+    if (!this.ctx || fadeSec <= 0) {
+      this.stopVoice(voice);
+      return;
+    }
+    const now = this.ctx.currentTime;
+    try {
+      voice.gain.gain.setTargetAtTime(0, now, Math.max(0.005, fadeSec / 4));
+      voice.source.stop(now + fadeSec);
+    } catch {
+      this.stopVoice(voice);
+      return;
+    }
+    setTimeout(() => {
+      try {
+        voice.source.disconnect();
+        voice.gain.disconnect();
+      } catch {
+        // ignore
+      }
+    }, Math.ceil((fadeSec + 0.03) * 1000));
   }
 
   private stopVoice(voice: LoopingVoice | null): void {
@@ -656,18 +1010,26 @@ export class TrainAudioEngine {
     }
     this.motorVoices.clear();
     this.loadingMotorChannels.clear();
+    this.runVoiceGen += 1;
     this.stopVoice(this.runVoice);
     this.runVoice = null;
     this.activeRunIndex = -1;
+    this.flangeVoiceGen += 1;
     this.stopVoice(this.flangeVoice);
     this.flangeVoice = null;
     this.activeFlangeIndex = -1;
+    this.compressorGen += 1;
     this.stopVoice(this.compressorVoice);
     this.compressorVoice = null;
+    this.stopHorn();
+    for (const idx of this.atsVoiceGen.keys()) {
+      this.atsVoiceGen.set(idx, (this.atsVoiceGen.get(idx) ?? 0) + 1);
+    }
     for (const v of this.atsVoices.values()) {
       this.stopVoice(v);
     }
     this.atsVoices.clear();
+    this.atsTargetGain.clear();
     this.loadingAtsSounds.clear();
   }
 

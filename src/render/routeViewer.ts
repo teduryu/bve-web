@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { TrainAudioEngine } from '../audio/index.ts';
+import { TrainAudioEngine, type HornKind } from '../audio/index.ts';
 import { parseDirectXText } from '../parsers/directx/index.ts';
 import {
   lightDirectionToThreePosition,
@@ -331,6 +331,25 @@ export class RouteViewer3D {
 
   releaseAtsKey(key: AtsKey): void {
     this.safetyPlugin.keyUp(key);
+  }
+
+  /** Starts a held horn loop and notifies the active safety plugin (`A-08`). */
+  startHorn(kind: HornKind = 'primary'): void {
+    this.audio.startHorn(kind);
+    const hornType = kind === 'primary' ? 0 : kind === 'secondary' ? 1 : 2;
+    this.safetyPlugin.hornBlow(hornType);
+  }
+
+  /** Stops a held horn loop and plays its release clip (`A-08`). */
+  stopHorn(kind?: HornKind): void {
+    this.audio.stopHorn(kind);
+  }
+
+  /** Triggers a single horn blast (UI click) and notifies the active safety plugin (`A-08`). */
+  blowHornOnce(kind: HornKind = 'primary'): void {
+    this.audio.playHorn(kind);
+    const hornType = kind === 'primary' ? 0 : kind === 'secondary' ? 1 : 2;
+    this.safetyPlugin.hornBlow(hornType);
   }
 
   setCabPanelVisible(visible: boolean): void {
@@ -1115,7 +1134,9 @@ export class RouteViewer3D {
         timetableStops: this.routeMap?.stationStops,
         currentDistanceM: this.currentDistance,
       });
-      this.audio.update(telemetry, activePose);
+      const activeDoorSide =
+        this.stationController.getHudSnapshot(this.currentDistance).nextStop?.doorSide ?? -1;
+      this.audio.update(telemetry, activePose, activeDoorSide);
       this.emitHud(false);
     }
 

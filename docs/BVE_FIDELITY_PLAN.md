@@ -26,7 +26,7 @@
 | **MS7** | **#17** | 粘着・空転再粘着・定速/抑速・運転台揺れ | `V-09, V-12` (2) | 完了 |
 | **MS8** | **#18** | 地上子・保安装置・DLLブリッジ・BVE5キー操作 | `A-03, A-04, A-09, A-10, A-17` (5) | 完了 |
 | **MS8** | **#19** | 駅停車・時刻表・AI列車挙動・シナリオ重み | `A-11..13, A-15, R-10` (5) | 完了 |
-| **MS9** | **#20** | 自車音響完全化（`[Ats]`・分岐器・補機・警笛） | `A-01, A-02, A-05, A-07, A-08, A-14, A-16, A-18` (8) | 未着手 |
+| **MS9** | **#20** | 自車音響完全化（`[Ats]`・分岐器・補機・警笛） | `A-01, A-02, A-05, A-07, A-08, A-14, A-16, A-18` (8) | 完了 |
 | **MS9** | **#21** | 空間音響 `Sound3D`＆AI列車 `[sound3d]` | `A-06` (1) | 未着手 |
 
 ---
@@ -83,21 +83,21 @@
 
 ### 3. 音声エンジン・保安装置 (`IPlugin`)・駅停車・操作系 (`A-01`〜`A-18`)
 
-- [ ] **A-01** [Critical / PR #20] `[Ats]` サウンド dB 減衰（`-9999..-1` → `10^(cmd/2000)`）および非同期ループ停止競合の世代管理修正
-- [ ] **A-02** [Critical / PR #20] `JointNoise`（`[Switch]` / `JointNoise.Play` 分岐器通過音）実装
+- [x] **A-01** [Critical / PR #20] `[Ats]` サウンド dB 減衰（`-9999..-1` → `10^(cmd/2000)`）および非同期ループ停止競合の世代管理修正
+- [x] **A-02** [Critical / PR #20] `JointNoise`（`[Switch]` / `JointNoise.Play` 分岐器通過音）実装
 - [x] **A-03** [Critical / PR #18] `Beacon.Put` の負の相対閉塞・距離クランプ修正および `ATC`/`ATS-P` モードでの地上子処理
 - [x] **A-04** [Critical / PR #18] `WsSafetyPlugin` 初回接続時ブレーキ緩解バグ修正・再接続状態復元・HUD同期・遅延対策
-- [ ] **A-05** [High / PR #20] `MotorNoise` の下限ステップ撤廃（連続ゲイン）・ブレーキ音独立・`playbackRate` 上限緩和
+- [x] **A-05** [High / PR #20] `MotorNoise` の下限ステップ撤廃（連続ゲイン）・ブレーキ音独立・`playbackRate` 上限緩和
 - [ ] **A-06** [High / PR #21] `Sound3D` 3列目基準距離・ドップラー効果および AI 列車 `[sound3d]` ブロック解析・再生
-- [ ] **A-07** [High / PR #20] `Brake` BC圧強弱判定・`[Others]`・`[AirSpring]`・`[Breaker]` パース＆`Compressor` 連結再生
-- [ ] **A-08** [High / PR #20] 警笛の押下中ループ＋離鍵リリース再生および `hornBlow()` プラグイン通知
+- [x] **A-07** [High / PR #20] `Brake` BC圧強弱判定・`[Others]`・`[AirSpring]`・`[Breaker]` パース＆`Compressor` 連結再生
+- [x] **A-08** [High / PR #20] 警笛の押下中ループ＋離鍵リリース再生および `hornBlow()` プラグイン通知
 - [x] **A-09** [High / PR #18] `ATS-SN` リセット（`Home`）の停車・ブレーキ位置インターロック実装
 - [x] **A-10** [High / PR #18] BVE5 準拠キーボード配列（`Space`=`AtsKey.S`, `2`–`0`=`D..L`, `F1`–`F4`）・`keyUp` 転送・Gamepad/マスコン対応
 - [x] **A-11** [Medium / PR #19] `Station List` の `signalFlag`（出発赤信号抑止）・`alightingTime`・`passengers`・`doorReopen`・`stuckInDoor` 活用
 - [x] **A-12** [Medium / PR #19] `StationController` の時刻表準拠停車時間（8秒上限撤廃）およびドア制御適正化
 - [x] **A-13** [Medium / PR #19] `AiTrainManager` の時刻ベース起動・正確な停車時間・発進加速モデル
-- [ ] **A-14** [Medium / PR #20] ドア開閉音の左右ステレオ定位（`doorSide` 連動）
+- [x] **A-14** [Medium / PR #20] ドア開閉音の左右ステレオ定位（`doorSide` 連動）
 - [x] **A-15** [Medium / PR #19] シナリオファイルの重み付きランダム選択（`*weight |`）対応
-- [ ] **A-16** [Low / PR #20] `RollingNoise`/`FlangeNoise` 切替時の非同期デコード無音・クリック防止
+- [x] **A-16** [Low / PR #20] `RollingNoise`/`FlangeNoise` 切替時の非同期デコード無音・クリック防止
 - [x] **A-17** [Low / PR #18] `StandardSafetyPlugin` の東急固有ランプ番号分離と汎用パネル状態管理
-- [ ] **A-18** [Low / PR #20] 低速後退時の `Sound.Play` トリガ対応
+- [x] **A-18** [Low / PR #20] 低速後退時の `Sound.Play` トリガ対応

@@ -26,6 +26,7 @@ export function parseVehicleSoundText(text: string, soundPath: string): VehicleS
     motor: new Map(),
     run: new Map(),
     flange: new Map(),
+    switch: new Map(),
     ats: new Map(),
     horn: {},
     brake: {},
@@ -34,6 +35,9 @@ export function parseVehicleSoundText(text: string, soundPath: string): VehicleS
     reverser: {},
     compressor: {},
     door: {},
+    others: {},
+    airSpring: {},
+    breaker: {},
   };
 
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
@@ -65,17 +69,25 @@ export function parseVehicleSoundText(text: string, soundPath: string): VehicleS
     } else if (section === 'flange') {
       const idx = Number.parseInt(key, 10);
       if (Number.isFinite(idx)) config.flange.set(idx, resolved);
+    } else if (section === 'switch') {
+      const idx = Number.parseInt(key, 10);
+      if (Number.isFinite(idx)) config.switch.set(idx, resolved);
     } else if (section === 'ats') {
       const idx = Number.parseInt(key, 10);
       if (Number.isFinite(idx)) config.ats.set(idx, resolved);
     } else if (section === 'horn') {
       if (key === 'primary') config.horn.primary = resolved;
+      else if (key === 'primary loop') config.horn.primaryLoop = resolved;
+      else if (key === 'primary release') config.horn.primaryRelease = resolved;
       else if (key === 'secondary') config.horn.secondary = resolved;
+      else if (key === 'secondary loop') config.horn.secondaryLoop = resolved;
+      else if (key === 'secondary release') config.horn.secondaryRelease = resolved;
       else if (key === 'music') config.horn.music = resolved;
     } else if (section === 'brake') {
       if (key === 'bc release high') config.brake.bcReleaseHigh = resolved;
       else if (key === 'bc release') config.brake.bcRelease = resolved;
       else if (key === 'bc release full') config.brake.bcReleaseFull = resolved;
+      else if (key === 'emergency' || key === 'eb') config.brake.emergency = resolved;
     } else if (section === 'brake handle') {
       if (key === 'min') config.brakeHandle.min = resolved;
       else if (key === 'release') config.brakeHandle.release = resolved;
@@ -98,6 +110,15 @@ export function parseVehicleSoundText(text: string, soundPath: string): VehicleS
       else if (key === 'open right') config.door.openRight = resolved;
       else if (key === 'close left') config.door.closeLeft = resolved;
       else if (key === 'close right') config.door.closeRight = resolved;
+    } else if (section === 'others') {
+      if (key === 'noise') config.others.noise = resolved;
+      else if (key === 'shoe') config.others.shoe = resolved;
+    } else if (section === 'airspring' || section === 'air spring' || section === 'spring') {
+      if (key === 'air high' || key === 'high') config.airSpring.airHigh = resolved;
+      else if (key === 'air low' || key === 'low') config.airSpring.airLow = resolved;
+    } else if (section === 'breaker') {
+      if (key === 'on') config.breaker.on = resolved;
+      else if (key === 'off') config.breaker.off = resolved;
     }
   }
 
