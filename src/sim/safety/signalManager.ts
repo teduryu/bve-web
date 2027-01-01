@@ -110,7 +110,7 @@ export class SignalManager {
       return this.isAtcRoute() ? 18 : 4; // Clear default
     }
     const aspects = this.sections[sectionIndex]!.aspects;
-    if (aspects.length === 0) return 4;
+    if (aspects.length === 0) return this.isAtcRoute() ? 18 : 4;
 
     if (preTrainSectionIndex === null || preTrainSectionIndex < sectionIndex) {
       // No preceding train ahead -> clearest aspect
@@ -172,7 +172,9 @@ export class SignalManager {
           const targetAspect =
             targetSecIdx >= 0
               ? this.computeSectionAspect(targetSecIdx, preTrainSecIdx)
-              : currentAspect;
+              : rawSecIdx >= this.sections.length
+                ? (this.isAtcRoute() ? 18 : 4)
+                : currentAspect;
           // Signed distance from train to referenced section boundary (negative if behind train)
           const targetDist =
             targetSecIdx >= 0 ? this.sections[targetSecIdx]!.distance - distanceM : 0;
@@ -184,6 +186,9 @@ export class SignalManager {
             optional: b.optional,
           });
         }
+      }
+      if (!forward && triggeredBeacons.length > 1) {
+        triggeredBeacons.reverse();
       }
     }
 

@@ -769,8 +769,10 @@ window.addEventListener('keydown', (e) => {
       break;
     case 'ats_key':
       routeViewer.audioEngine.unlock();
-      heldAtsKeys.add(action.key);
-      routeViewer.pressAtsKey(action.key);
+      if (!e.repeat) {
+        heldAtsKeys.add(action.key);
+        routeViewer.pressAtsKey(action.key);
+      }
       break;
     case 'toggle_timetable':
       chkTimetable.checked = !chkTimetable.checked;

@@ -97,7 +97,7 @@ export function parsePanelText(text: string, panelPath: string): PanelConfig {
     if (!section) return;
 
     if (section === 'this') {
-      if (currentProps.resolution) base.resolution = parseNum(currentProps.resolution, 1024);
+      if (currentProps.resolution) base.resolution = Math.max(1, parseNum(currentProps.resolution, 1024));
       if (currentProps.left) base.left = parseNum(currentProps.left, 0);
       if (currentProps.top) base.top = parseNum(currentProps.top, 0);
       if (currentProps.right) base.right = parseNum(currentProps.right, 1024);

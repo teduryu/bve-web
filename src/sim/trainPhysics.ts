@@ -56,6 +56,8 @@ export interface TrainTelemetrySnapshot {
   wheelSlip?: boolean;
   /** True when braking wheel slide (滑走) is occurring */
   wheelSlide?: boolean;
+  /** True when the main air compressor is actively running */
+  compressorRunning?: boolean;
 }
 
 export interface BrakeForceBreakdown {
@@ -103,6 +105,7 @@ export class TrainPhysicsEngine {
   private appliedPowerNotch = 0;
   private brakeNotch = 4; // Start with B4 applied at station (authentic BVE default)
   private appliedBrakeNotch = 4;
+  private lastPluginBrakeNotch = 0;
   private doorsClosed = true;
   private doorCloseRemainingSec = 0;
   private powerDelayRemainingSec = 0;
@@ -295,10 +298,13 @@ export class TrainPhysicsEngine {
     this.brakeNotch = applyHoldingBrake ? Math.min(4, this.params.brakeNotchCount) : 0;
     this.appliedBrakeNotch = this.brakeNotch;
     this.effectiveBrakeNotch = this.brakeNotch;
+    this.lastPluginBrakeNotch = 0;
     this.doorsClosed = true;
     this.doorCloseRemainingSec = 0;
     this.powerDelayRemainingSec = 0;
     this.brakeDelayRemainingSec = 0;
+    this.airSupplementDelayRemainingSec = 0;
+    this.wasAirSupplementActive = false;
     this.constSpeedActive = false;
     this.constSpeedTargetKmh = 0;
     this.holdingBrakeActive = false;
@@ -343,7 +349,7 @@ export class TrainPhysicsEngine {
         if (this.brakeDelayRemainingSec <= 0) this.appliedBrakeNotch = 0;
       }
       this.brakeNotch = 0;
-      this.effectiveBrakeNotch = 0;
+      this.effectiveBrakeNotch = Math.max(0, this.lastPluginBrakeNotch);
     }
   }
 
@@ -364,7 +370,7 @@ export class TrainPhysicsEngine {
       }
     }
     this.brakeNotch = clamped;
-    this.effectiveBrakeNotch = clamped;
+    this.effectiveBrakeNotch = Math.max(clamped, this.lastPluginBrakeNotch);
     if (clamped > 0) {
       this.constSpeedActive = false;
       this.holdingBrakeActive = false;
@@ -449,8 +455,10 @@ export class TrainPhysicsEngine {
       adhesion?: Pick<AdhesionEvent, 'a' | 'b' | 'c'> | null;
     },
   ): TrainTelemetrySnapshot {
-    const safeDt = Math.min(0.05, Math.max(0, dt));
-    if (safeDt <= 0) return this.getTelemetry();
+    if (!Number.isFinite(dt) || dt <= 0) return this.getTelemetry();
+    const safeDt = Math.min(0.05, dt);
+    const safeGradientPermille = Number.isFinite(gradientPermille) ? gradientPermille : 0;
+    const safeCurvature = Number.isFinite(curvature) ? curvature : 0;
 
     // 0. Update door close timer and asymmetric lever delays (V-09)
     if (this.doorCloseRemainingSec > 0) {
@@ -480,10 +488,12 @@ export class TrainPhysicsEngine {
       override?.powerNotch !== undefined
         ? Math.max(0, Math.min(this.params.powerNotchCount, Math.trunc(override.powerNotch)))
         : this.appliedPowerNotch;
-    const effBrake =
+    const pluginBrakeNotch =
       override?.brakeNotch !== undefined
-        ? Math.max(this.appliedBrakeNotch, Math.min(this.emergencyBrakeNotch, Math.trunc(override.brakeNotch)))
-        : this.appliedBrakeNotch;
+        ? Math.max(0, Math.min(this.emergencyBrakeNotch, Math.trunc(override.brakeNotch)))
+        : 0;
+    this.lastPluginBrakeNotch = pluginBrakeNotch;
+    const effBrake = Math.max(this.appliedBrakeNotch, pluginBrakeNotch);
     this.effectiveBrakeNotch = Math.max(this.brakeNotch, effBrake);
     if (override?.atsPanel) {
       this.atsPanel = override.atsPanel;
@@ -531,11 +541,11 @@ export class TrainPhysicsEngine {
           perMotorBrakeN = sampleForceCurve(this.performance.brakeForce, speedKmhAbs, 1) * brakeFrac;
         }
       } else if (this.performance.brakeForceMax && this.performance.brakeForceMax.length > 0) {
-        perMotorBrakeN = sampleForceCurve(this.performance.brakeForceMax, speedKmhAbs, 1) * brakeFrac;
+        perMotorBrakeN = sampleForceCurve(this.performance.brakeForceMax, speedKmhAbs, 1, 'clamp') * brakeFrac;
       }
 
       if (this.performance.brakeForceMax && this.performance.brakeForceMax.length > 0) {
-        const capN = sampleForceCurve(this.performance.brakeForceMax, speedKmhAbs, 1);
+        const capN = sampleForceCurve(this.performance.brakeForceMax, speedKmhAbs, 1, 'clamp');
         perMotorBrakeN = Math.min(perMotorBrakeN, capN);
       }
       const brakeParams = this.performance.brakeParams ?? this.performance.params;
@@ -723,7 +733,7 @@ export class TrainPhysicsEngine {
     if (powerAllowed) {
       let perMotorN = sampleForceCurve(this.performance.powerForce, speedKmhAbs, effPower);
       if (this.performance.powerForceMax && this.performance.powerForceMax.length > 0) {
-        perMotorN = Math.min(perMotorN, sampleForceCurve(this.performance.powerForceMax, speedKmhAbs, 1));
+        perMotorN = Math.min(perMotorN, sampleForceCurve(this.performance.powerForceMax, speedKmhAbs, 1, 'clamp'));
       }
       const paramForceMax = samplePerformanceParam(powerParams, 'forcemax', speedKmhAbs);
       if (paramForceMax !== null) {
@@ -766,7 +776,7 @@ export class TrainPhysicsEngine {
         if (this.performance.powerCurrentMax && this.performance.powerCurrentMax.length > 0) {
           targetCurrentA = Math.min(
             targetCurrentA,
-            sampleForceCurve(this.performance.powerCurrentMax, speedKmhAbs, 1),
+            sampleForceCurve(this.performance.powerCurrentMax, speedKmhAbs, 1, 'clamp'),
           );
         }
         const paramCurrMax = samplePerformanceParam(powerParams, 'currentmax', speedKmhAbs);
@@ -776,31 +786,50 @@ export class TrainPhysicsEngine {
         if (this.performance.powerCurrent0 && this.performance.powerCurrent0.length > 0) {
           targetCurrentA = Math.max(
             targetCurrentA,
-            sampleForceCurve(this.performance.powerCurrent0, speedKmhAbs, 1),
+            sampleForceCurve(this.performance.powerCurrent0, speedKmhAbs, 1, 'clamp'),
           );
         }
       }
-    } else if (this.holdingBrakeActive && !brakeActive && speedKmhAbs > 1.0) {
+    } else if (this.holdingBrakeActive && this.reverser !== 0 && this.doorsClosed && !brakeActive && speedKmhAbs > 1.0) {
       // V-09: HoldingBrake (抑速ブレーキ) steady electric braking on downhills
       holdingBrakeForceN = effMassKg * this.params.control.holdingBrakeDecelMs2;
       targetCurrentA = -Math.min(200, holdingBrakeForceN / 450);
     } else if (brakeActive && !isEb && regenSpeedAllowed) {
-      if (this.performance.brakeCurrent.length > 0) {
-        const cols = this.performance.brakeCurrent[0]!.forcesN.length;
-        let rawRegenA =
-          cols > 1
-            ? sampleForceCurve(this.performance.brakeCurrent, speedKmhAbs, effBrake)
-            : sampleForceCurve(this.performance.brakeCurrent, speedKmhAbs, 1) * brakeFrac;
+      const bCircuits = this.performance.brakeCurrentCircuits;
+      const hasMultiBrakeCircuits = Boolean(bCircuits && (bCircuits.b || bCircuits.c));
+      if (hasMultiBrakeCircuits || this.performance.brakeCurrent.length > 0) {
+        let rawRegenA = 0;
+        if (hasMultiBrakeCircuits && bCircuits) {
+          const activeTables = [bCircuits.a, bCircuits.b, bCircuits.c].filter(
+            (t): t is ForceCurveRow[] => Boolean(t && t.length > 0),
+          );
+          rawRegenA =
+            activeTables.reduce((sum, tbl) => {
+              const c = tbl[0]!.forcesN.length;
+              return sum + (c > 1 ? sampleForceCurve(tbl, speedKmhAbs, effBrake) : sampleForceCurve(tbl, speedKmhAbs, 1) * brakeFrac);
+            }, 0) / Math.max(1, activeTables.length);
+        } else {
+          const cols = this.performance.brakeCurrent[0]!.forcesN.length;
+          rawRegenA =
+            cols > 1
+              ? sampleForceCurve(this.performance.brakeCurrent, speedKmhAbs, effBrake)
+              : sampleForceCurve(this.performance.brakeCurrent, speedKmhAbs, 1) * brakeFrac;
+        }
         if (this.performance.brakeCurrentMax && this.performance.brakeCurrentMax.length > 0) {
           rawRegenA = Math.min(
             rawRegenA,
-            sampleForceCurve(this.performance.brakeCurrentMax, speedKmhAbs, 1),
+            sampleForceCurve(this.performance.brakeCurrentMax, speedKmhAbs, 1, 'clamp'),
           );
+        }
+        const brakeParams = this.performance.brakeParams ?? this.performance.params;
+        const paramBrakeCurrMax = samplePerformanceParam(brakeParams, 'currentmax', speedKmhAbs);
+        if (paramBrakeCurrMax !== null) {
+          rawRegenA = Math.min(rawRegenA, Math.max(0, paramBrakeCurrMax));
         }
         if (this.performance.brakeCurrent0 && this.performance.brakeCurrent0.length > 0) {
           rawRegenA = Math.max(
             rawRegenA,
-            sampleForceCurve(this.performance.brakeCurrent0, speedKmhAbs, 1),
+            sampleForceCurve(this.performance.brakeCurrent0, speedKmhAbs, 1, 'clamp'),
           );
         }
         targetCurrentA = -Math.abs(rawRegenA);
@@ -808,7 +837,7 @@ export class TrainPhysicsEngine {
         targetCurrentA = -220 * brakeFrac;
       }
     } else if (this.performance.powerCurrent0 && this.performance.powerCurrent0.length > 0 && speedKmhAbs > 0.1) {
-      targetCurrentA = sampleForceCurve(this.performance.powerCurrent0, speedKmhAbs, 1);
+      targetCurrentA = sampleForceCurve(this.performance.powerCurrent0, speedKmhAbs, 1, 'clamp');
     }
 
     // 5. V-09: Wheel-rail adhesion, slip/re-adhesion & wheel slide (滑走)
@@ -840,7 +869,7 @@ export class TrainPhysicsEngine {
     if (Math.abs(this.currentA) < 0.5 && targetCurrentA === 0) this.currentA = 0;
 
     // Gravity force along track gradient (positive gradient = uphill = resists forward motion)
-    const sinTheta = gradientPermille / Math.sqrt(1e6 + gradientPermille * gradientPermille);
+    const sinTheta = safeGradientPermille / Math.sqrt(1e6 + safeGradientPermille * safeGradientPermille);
     const gravityN = -massKg * GRAVITY * sinTheta;
 
     // V-20: Davis running resistance + curve resistance from vehicle dynamics parameters
@@ -850,7 +879,7 @@ export class TrainPhysicsEngine {
     const aeroCoeff = dyn.resistanceC !== null ? dyn.resistanceC : 0.028 + 0.004 * totalCars;
     const aeroN = aeroCoeff * speedKmhAbs * speedKmhAbs;
     const curveResN =
-      massKg * GRAVITY * Math.min(0.015, dyn.curveResistanceFactor * Math.abs(curvature));
+      massKg * GRAVITY * Math.min(0.015, dyn.curveResistanceFactor * Math.abs(safeCurvature));
     const passiveResN = rollingN + aeroN + curveResN;
 
     // Combined pneumatic + electric + holding brake force
@@ -902,10 +931,23 @@ export class TrainPhysicsEngine {
       this.filteredControlAccelMs2 = rawCtrlAccel;
     }
 
+    const rawElectricTotalN = electricBrakeN + holdingBrakeForceN;
+    const rawBrakeTotalN = rawElectricTotalN + pneumaticBrakeN;
+    let appliedElectricBrakeN = rawElectricTotalN;
+    let appliedPneumaticBrakeN = pneumaticBrakeN;
+    if (brakeMagN <= 0) {
+      appliedElectricBrakeN = 0;
+      appliedPneumaticBrakeN = 0;
+    } else if (rawBrakeTotalN > 0 && Math.abs(brakeMagN - rawBrakeTotalN) > 1e-3) {
+      const scale = brakeMagN / rawBrakeTotalN;
+      appliedElectricBrakeN = rawElectricTotalN * scale;
+      appliedPneumaticBrakeN = pneumaticBrakeN * scale;
+    }
+
     this.lastBreakdown = {
       requestedTotalN: requestedBrakeForceN,
-      electricBrakeN: electricBrakeN + holdingBrakeForceN,
-      pneumaticBrakeN,
+      electricBrakeN: appliedElectricBrakeN,
+      pneumaticBrakeN: appliedPneumaticBrakeN,
       motorBcKpa: this.motorBcPressurePa / 1000,
       trailerBcKpa: this.trailerBcPressurePa / 1000,
       airSupplementActive,
@@ -991,6 +1033,7 @@ export class TrainPhysicsEngine {
       holdingBrakeActive: this.holdingBrakeActive,
       wheelSlip: this.wheelSlip,
       wheelSlide: this.wheelSlide,
+      compressorRunning: this.compressorRunning,
     };
   }
 }
