@@ -586,8 +586,13 @@ export async function parseRouteMapFromVfs(
               departureTimeSec: entry?.departureTimeSec ?? null,
               stoppageTimeSec: entry?.stoppageTimeSec ?? 20,
               defaultTimeSec: entry?.defaultTimeSec ?? null,
+              signalFlag: entry?.signalFlag ?? 0,
+              alightingTimeSec: entry?.alightingTimeSec ?? 0,
+              passengers: entry?.passengers ?? 0,
               arrivalSoundKey: entry?.arrivalSoundKey ?? null,
               departureSoundKey: entry?.departureSoundKey ?? null,
+              doorReopenProb: entry?.doorReopenProb ?? 0,
+              stuckInDoorProb: entry?.stuckInDoorProb ?? 0,
             });
           }
           continue;

@@ -16,6 +16,7 @@ export {
   parseScenarioText,
   parseVehicleConfigText,
   parseWeightedPaths,
+  selectWeightedPath,
   type ParsedScenario,
   type ParsedVehicleConfig,
   type WeightedPath,

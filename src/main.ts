@@ -2,6 +2,7 @@ import './styles.css';
 import {
   auditVfs,
   getTextDirectXPaths,
+  selectWeightedPath,
   type AuditReport,
   type ReadinessTier,
 } from './audit/index.ts';
@@ -267,7 +268,7 @@ function ensureViewport(): XPreviewViewport {
 
 async function loadSelectedRouteInto3D(vfs: VirtualFileSystem, report: AuditReport): Promise<void> {
   const scenarioPath = report.selectedScenarioPath;
-  const firstRoute = report.scenario?.routes[0]?.path;
+  const firstRoute = selectWeightedPath(report.scenario?.routes ?? [])?.path;
   if (!scenarioPath || !firstRoute) {
     routeHudEl.textContent = 'このシナリオには有効な Route 指定がありません。';
     return;
@@ -281,7 +282,7 @@ async function loadSelectedRouteInto3D(vfs: VirtualFileSystem, report: AuditRepo
     const stats = viewer.loadRoute(vfs, parsedMap);
 
     // Load vehicle spec (Parameters, PerformanceCurve, Instrument Panel 2.00/2.01)
-    const firstVehicle = report.scenario?.vehicles[0]?.path;
+    const firstVehicle = selectWeightedPath(report.scenario?.vehicles ?? [])?.path;
     let vehicleNote = '車両: デフォルト物理';
     if (firstVehicle) {
       const vehPath = resolveRelativePath(scenarioPath, firstVehicle);

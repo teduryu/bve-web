@@ -10,6 +10,8 @@ export interface ActiveAiCarInstance {
   direction: 1 | -1;
   structureKey: string;
   distanceM: number;
+  /** Longitudinal car model offset along its travel axis (m, from `bvets train` `z = ...`) */
+  zOffsetM: number;
   span: number;
   speedKmh: number;
 }
@@ -100,12 +102,12 @@ export class AiTrainManager {
           const firstStop = def.stops[0];
           if (firstStop && firstStop.stopDurationSec > 0) {
             rt.phase = 'dwelling';
-            rt.dwellRemainingSec = Math.min(firstStop.stopDurationSec, 12);
+            rt.dwellRemainingSec = firstStop.stopDurationSec;
             rt.speedMs = 0;
             rt.nextStopIdx = 1;
           } else {
             rt.phase = 'running';
-            rt.speedMs = rt.maxSpeedMs * 0.7;
+            rt.speedMs = 0;
             rt.nextStopIdx = def.stops.length > 1 ? 1 : def.stops.length;
           }
         } else {
@@ -136,7 +138,7 @@ export class AiTrainManager {
             rt.nextStopIdx += 1;
             if (targetStop.stopDurationSec > 0) {
               rt.phase = 'dwelling';
-              rt.dwellRemainingSec = Math.min(targetStop.stopDurationSec, 15);
+              rt.dwellRemainingSec = targetStop.stopDurationSec;
               rt.speedMs = 0;
             }
           } else if (targetStop.stopDurationSec > 0 && remaining <= brakingDist + 3) {
@@ -179,7 +181,8 @@ export class AiTrainManager {
             direction: def.direction,
             structureKey: car.structureKey,
             distanceM: carDist,
-            span: Math.max(5, car.span || car.z || 20),
+            zOffsetM: Number.isFinite(car.z) ? car.z : 0,
+            span: Math.max(1, car.span > 0 ? car.span : 20),
             speedKmh: rt.speedMs * 3.6,
           });
         }
