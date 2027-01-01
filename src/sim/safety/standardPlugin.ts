@@ -244,8 +244,10 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
       if (this.mode === 'ATC') {
         this.atcDingPending = true;
       }
-      if (this.mode === 'ATS-P' && signal > 0) {
-        // Clear stop-pattern target when signal clears, but keep Type 4 immediate stop latched until B1 reset
+      // Note: Do NOT clear atspBeaconStopTargetM on arbitrary intermediate setSignal(> 0);
+      // Type 3 beacons monitor a specific stop signal ahead and clear it via a Type 3 beacon with signal > 0
+      // or when transitioning out of a red (0) block.
+      if (this.mode === 'ATS-P' && this.signalAspect === 0 && signal > 0) {
         this.atspBeaconStopTargetM = null;
       }
       this.prevSignalAspect = this.signalAspect;
@@ -376,7 +378,8 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
         sound[4] = ATS_SOUND_PLAY;
         this.atcDingPending = false;
       }
-      if (effectiveLimitKmh === 0 && absSpeedKmh > 1.0) {
+      if (effectiveLimitKmh === 0) {
+        // Unconditionally enforce power cut + EB hold on ATC stop aspect (0 / 10), even at <= 1.0 km/h
         outBrake = ebNotch;
         outPower = 0;
         intervention = 'emergency';
@@ -423,6 +426,12 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
         outBrake = ebNotch;
         outPower = 0;
         intervention = 'emergency';
+        this.atspBrakeActive = true;
+      } else if (pLimit === 0) {
+        // Zero-speed stop pattern: cut power and hold full service brake even from rest
+        outBrake = Math.max(this.driverBrake, this.spec.brakeNotches);
+        outPower = 0;
+        intervention = 'service';
         this.atspBrakeActive = true;
       } else if (pLimit !== null && absSpeedKmh > pLimit + 1.0) {
         outBrake = Math.max(this.driverBrake, this.spec.brakeNotches);

@@ -105,6 +105,7 @@ export class XPreviewViewport {
   async loadModel(vfs: VirtualFileSystem, modelPath: string): Promise<PreviewLoadSummary> {
     const gen = ++this.loadGeneration;
     if (this.activeVfs !== vfs) {
+      this.disposeActiveModel();
       this.activeTextureLoader?.dispose();
       this.activeTextureLoader = new VfsTextureLoader(vfs);
       this.activeVfs = vfs;

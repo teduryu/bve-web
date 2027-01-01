@@ -76,13 +76,13 @@ export function computePanelLayout(
   const panelH = Math.max(1, effBottom - base.top);
   const scale = Math.max(safeW / panelW, safeH / panelH);
 
-  // Anchor `Center` to viewport center, clamped so `[left..right]` x `[top..bottom]` covers viewport
-  const minOffsetX = safeW - base.right * scale;
+  // Anchor `Center` to viewport center, clamped so `[left..effRight]` x `[top..effBottom]` covers viewport
+  const minOffsetX = safeW - effRight * scale;
   const maxOffsetX = -base.left * scale;
   const rawOffsetX = safeW * 0.5 - base.centerX * scale;
   const offsetX = Math.max(minOffsetX, Math.min(maxOffsetX, rawOffsetX));
 
-  const minOffsetY = safeH - base.bottom * scale;
+  const minOffsetY = safeH - effBottom * scale;
   const maxOffsetY = -base.top * scale;
   const rawOffsetY = safeH * 0.5 - base.centerY * scale;
   const offsetY = Math.max(minOffsetY, Math.min(maxOffsetY, rawOffsetY));
@@ -456,7 +456,10 @@ export class CabPanelRenderer {
     return computePanelLayout(this.panel.base, viewportW, viewportH);
   }
 
+  private loadGeneration = 0;
+
   async loadPanel(vfs: VirtualFileSystem, panel: PanelConfig | null): Promise<void> {
+    const gen = ++this.loadGeneration;
     this.panel = panel;
     this.images.clear();
     this.needleStates.clear();
@@ -495,6 +498,7 @@ export class CabPanelRenderer {
         if (uniqueKeys.has(cacheKey)) return;
         uniqueKeys.add(cacheKey);
         const img = await this.loadImageFromVfs(vfs, path, transparentColor);
+        if (this.loadGeneration !== gen) return;
         this.images.set(cacheKey, img);
       }),
     );

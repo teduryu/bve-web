@@ -277,7 +277,7 @@ describe('PR #18: Beacons, WsSafetyPlugin, ATS-SN Interlock, BVE5 Keymap & Panel
 
     // Panel auto-detection picks TokyuCsAtcPanelMapper when ats108/ats51 is declared
     const tokyuPanel = parsePanelText(
-      `BveTs Instrument Panel 2.00\n[PilotLamp]\nSubject = ats108\nLocation = 0, 0\n`,
+      `BveTs Instrument Panel 2.00\n[PilotLamp]\nSubject = ats108\nLocation = 0, 0\n[PilotLamp]\nSubject = ats51\nLocation = 10, 0\n`,
       'tokyu/panel.txt',
     );
     expect(detectSafetyPanelMapper(tokyuPanel)).toBeInstanceOf(TokyuCsAtcPanelMapper);

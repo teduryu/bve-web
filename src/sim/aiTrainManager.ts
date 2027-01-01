@@ -1,4 +1,5 @@
 import type { AiTrainCar, AiTrainDefinition } from '../parsers/map/index.ts';
+import { signedTimeDiffSec } from './stationController.ts';
 
 export type AiTrainPhase = 'waiting' | 'running' | 'dwelling' | 'finished';
 
@@ -44,6 +45,7 @@ interface AiTrainRuntime {
 
 const PROXIMITY_ACTIVATION_M = 2100;
 const DESPAWN_BEHIND_M = 450;
+const DESPAWN_FORWARD_M = PROXIMITY_ACTIVATION_M + 500;
 
 /**
  * Simulates BVE 5/6 `Train[]` AI oncoming & adjacent trains along their assigned tracks,
@@ -110,7 +112,7 @@ export class AiTrainManager {
 
       if (rt.phase === 'waiting') {
         const shouldActivateByTime =
-          def.enableTimeSec !== null && simTimeSec >= def.enableTimeSec;
+          def.enableTimeSec !== null && signedTimeDiffSec(simTimeSec, def.enableTimeSec) >= 0;
         const distToStart = Math.abs(rt.headDistanceM - playerDistanceM);
         const shouldActivateByProximity =
           def.enableTimeSec === null && distToStart <= PROXIMITY_ACTIVATION_M;
@@ -175,10 +177,11 @@ export class AiTrainManager {
             rt.speedMs = Math.max(0.5, rt.speedMs - effDecel * safeDt);
           } else if (
             targetStop.stopDurationSec <= 0 &&
+            nextMaxSpeedMs > 0 &&
             rt.speedMs > nextMaxSpeedMs &&
             remaining <= slowdownDist + 3
           ) {
-            // Decelerate ahead of pass-through speed reduction
+            // Decelerate ahead of pass-through speed reduction (ignore maxSpeed=0 so train never deadlocks)
             rt.speedMs = Math.max(nextMaxSpeedMs, rt.speedMs - effDecel * safeDt);
           } else if (rt.speedMs < rt.maxSpeedMs) {
             rt.speedMs = Math.min(rt.maxSpeedMs, rt.speedMs + rt.accelMs2 * safeDt);
@@ -203,7 +206,7 @@ export class AiTrainManager {
       if (
         def.direction > 0 &&
         rt.nextStopIdx >= def.stops.length &&
-        Math.abs(rt.headDistanceM - playerDistanceM) > DESPAWN_BEHIND_M * 4
+        Math.abs(rt.headDistanceM - playerDistanceM) > DESPAWN_FORWARD_M
       ) {
         rt.phase = 'finished';
         continue;

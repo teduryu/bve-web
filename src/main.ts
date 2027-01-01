@@ -793,7 +793,8 @@ window.addEventListener('keydown', (e) => {
 
 window.addEventListener('keyup', (e) => {
   if (!routeViewer) return;
-  const action = mapKeyboardEventToBveAction(e);
+  // Pass ignoreModifiers=false so releasing a held ATS/horn key while Ctrl/Alt/Meta is pressed still fires release
+  const action = mapKeyboardEventToBveAction(e, false);
   if (action?.kind === 'ats_key' && (heldAtsKeys.has(action.key) || (activeTab === 'route' && controlMode === 'drive'))) {
     heldAtsKeys.delete(action.key);
     routeViewer.releaseAtsKey(action.key);

@@ -285,12 +285,25 @@ export async function parseRouteMapFromVfs(
     if (d > maxDistance) maxDistance = d;
   }
 
+  const MAX_INCLUDE_DEPTH = 32;
+  const MAX_INCLUDE_CALLS = 10_000;
+  let totalIncludeCalls = 0;
+
   async function processFile(mapPath: string): Promise<void> {
     const key = mapPath.toLowerCase();
     if (activeIncludeStack.has(key)) {
       warnings.push(`Cyclic include detected and skipped: ${mapPath}`);
       return;
     }
+    if (activeIncludeStack.size >= MAX_INCLUDE_DEPTH) {
+      warnings.push(`Include depth limit (${MAX_INCLUDE_DEPTH}) exceeded, skipping: ${mapPath}`);
+      return;
+    }
+    if (totalIncludeCalls >= MAX_INCLUDE_CALLS) {
+      warnings.push(`Total include call limit (${MAX_INCLUDE_CALLS}) exceeded, skipping: ${mapPath}`);
+      return;
+    }
+    totalIncludeCalls += 1;
     activeIncludeStack.add(key);
     try {
       await processFileBody(mapPath);
