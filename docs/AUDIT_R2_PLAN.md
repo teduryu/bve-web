@@ -100,14 +100,14 @@ Total tracked items: **97** (Critical: 0, High: 13, Medium: 42, Low: 42).
 - [x] `R2-L26` `src/main.ts`: Only fire `releaseAtsKey`/`stopHorn` on `keyup` when key/horn was actually held.
 
 ## Phase 5 (PR #30) — Audio Engine & Test Suite Hardening (M:5, L:3 = 8 items)
-- [ ] `R2-M38` `src/audio/trainAudioEngine.ts`: Split `this.vfs` into `routeVfs` and `vehicleVfs` to avoid cross-VFS cache wipes and broken route audio.
-- [ ] `R2-M39` `src/audio/trainAudioEngine.ts`: Add post-`await` generation and `ctx.state === 'running'` guards to `playOneShot()`.
-- [ ] `R2-M40` `src/audio/trainAudioEngine.ts`: Drive compressor audio from `t.compressorRunning` instead of `mrKpa` frame delta.
-- [ ] `R2-M41` `src/audio/trainAudioEngine.ts`: Guard `finally` set deletions in `ensureMotorVoice`, `startSound3DVoice`, and `startAiSound3DVoice` with generation checks.
-- [ ] `R2-M42` `tests/pr22AuditHardening.test.ts` + `tests/pr30AuditR2Audio.test.ts`: Fix false-green compressor stop assertion and add runtime tests for horn, 3D/AI audio, motor pitch-snap, and cache errors.
-- [ ] `R2-L39` `src/audio/trainAudioEngine.ts`: Add `loadingHorns` guard and avoid starting horn while `ctx.state !== 'running'`.
-- [ ] `R2-L40` `src/audio/trainAudioEngine.ts`: Guard `computeDopplerPitchRatio()` against `NaN`/`Infinity`.
-- [ ] `R2-L41` `src/audio/trainAudioEngine.ts`: Reset `lastAirSpringTimeSec` in `setVehicle()`.
+- [x] `R2-M38` `src/audio/trainAudioEngine.ts`: Split `this.vfs` into `routeVfs` and `vehicleVfs` to avoid cross-VFS cache wipes and broken route audio.
+- [x] `R2-M39` `src/audio/trainAudioEngine.ts`: Add post-`await` generation and `ctx.state === 'running'` guards to `playOneShot()`.
+- [x] `R2-M40` `src/audio/trainAudioEngine.ts`: Drive compressor audio from `t.compressorRunning` instead of `mrKpa` frame delta.
+- [x] `R2-M41` `src/audio/trainAudioEngine.ts`: Guard `finally` set deletions in `ensureMotorVoice`, `startSound3DVoice`, and `startAiSound3DVoice` with generation checks.
+- [x] `R2-M42` `tests/pr22AuditHardening.test.ts` + `tests/pr30AuditR2Audio.test.ts`: Fix false-green compressor stop assertion and add runtime tests for horn, 3D/AI audio, motor pitch-snap, and cache errors.
+- [x] `R2-L39` `src/audio/trainAudioEngine.ts`: Add `loadingHorns` guard and avoid starting horn while `ctx.state !== 'running'`.
+- [x] `R2-L40` `src/audio/trainAudioEngine.ts`: Guard `computeDopplerPitchRatio()` against `NaN`/`Infinity`.
+- [x] `R2-L41` `src/audio/trainAudioEngine.ts`: Reset `lastAirSpringTimeSec` in `setVehicle()`.
 
 ## Phase 6 (PR #31, Optional) — Feature Extensions & Design Trade-offs (L:3)
 - [ ] `R2-L08` `src/render/xMeshBuilder.ts`: Split opaque and translucent sub-groups into separate child meshes.

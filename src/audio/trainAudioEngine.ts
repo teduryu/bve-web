@@ -56,14 +56,25 @@ export function computeDopplerPitchRatio(
   listenerVelocityTrackMs: number,
   speedOfSoundMs = 340.29,
 ): number {
+  if (
+    !Number.isFinite(dzTrackM) ||
+    !Number.isFinite(relX) ||
+    !Number.isFinite(relY) ||
+    !Number.isFinite(sourceVelocityTrackMs) ||
+    !Number.isFinite(listenerVelocityTrackMs) ||
+    !Number.isFinite(speedOfSoundMs) ||
+    speedOfSoundMs <= 0
+  ) {
+    return 1.0;
+  }
   const r = Math.hypot(relX, relY, dzTrackM);
-  if (r < 0.25) return 1.0;
+  if (!Number.isFinite(r) || r < 0.25) return 1.0;
   const cosTheta = dzTrackM / r;
   const vListenerToward = listenerVelocityTrackMs * cosTheta;
   const vSourceToward = -sourceVelocityTrackMs * cosTheta;
   const denom = Math.max(20, speedOfSoundMs - vSourceToward);
   const ratio = (speedOfSoundMs + vListenerToward) / denom;
-  return Math.max(0.5, Math.min(2.0, ratio));
+  return Number.isFinite(ratio) ? Math.max(0.5, Math.min(2.0, ratio)) : 1.0;
 }
 
 /**
@@ -247,7 +258,8 @@ export class TrainAudioEngine {
   private masterGain: GainNode | null = null;
   private readonly cache = new AudioBufferLruCache();
 
-  private vfs: VirtualFileSystem | null = null;
+  private routeVfs: VirtualFileSystem | null = null;
+  private vehicleVfs: VirtualFileSystem | null = null;
   private routeMap: ParsedRouteMap | null = null;
   private vehicleSound: VehicleSoundConfig | null = null;
   private motorNoise: MotorNoiseConfig | null = null;
@@ -282,6 +294,7 @@ export class TrainAudioEngine {
   // Hold-loop horn voices & fade-out timers
   private readonly activeHorns = new Map<HornKind, LoopingVoice>();
   private readonly activeHornAttacks = new Map<HornKind, LoopingVoice>();
+  private readonly loadingHorns = new Set<HornKind>();
   private readonly hornGens = new Map<HornKind, number>();
   private readonly fadeOutTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -308,7 +321,6 @@ export class TrainAudioEngine {
   private prevDoorsClosed: boolean | null = null;
   private prevDistanceM: number | null = null;
   private triggeredStartDistance = false;
-  private prevMrKpa: number | null = null;
   private prevBcKpa: number | null = null;
 
   get isMuted(): boolean {
@@ -366,10 +378,10 @@ export class TrainAudioEngine {
   setRoute(vfs: VirtualFileSystem | null, map: ParsedRouteMap | null): void {
     this.routeGen += 1;
     this.stopAll3D();
-    if (vfs !== this.vfs) {
+    this.routeVfs = vfs;
+    if (!this.routeVfs && !this.vehicleVfs) {
       this.cache.clear();
     }
-    this.vfs = vfs;
     this.routeMap = map;
     this.prevDistanceM = null;
     this.triggeredStartDistance = false;
@@ -378,9 +390,9 @@ export class TrainAudioEngine {
   setVehicle(vfs: VirtualFileSystem | null, spec: LoadedVehicleSpec | null): void {
     this.vehicleGen += 1;
     this.stopAllVehicleLoops();
-    if (vfs && vfs !== this.vfs) {
+    this.vehicleVfs = vfs;
+    if (!this.routeVfs && !this.vehicleVfs) {
       this.cache.clear();
-      this.vfs = vfs;
     }
     this.vehicleSound = spec?.sound ?? null;
     this.motorNoise = spec?.motorNoise ?? null;
@@ -389,16 +401,16 @@ export class TrainAudioEngine {
     this.prevBrakeNotch = null;
     this.prevReverser = null;
     this.prevDoorsClosed = null;
-    this.prevMrKpa = null;
     this.prevBcKpa = null;
     this.compressorWasRunning = false;
+    this.lastAirSpringTimeSec = -10;
     if (this.ctx && this.ctx.state === 'running') {
       this.preloadMotorVoices();
     }
   }
 
   private preloadMotorVoices(): void {
-    if (!this.vehicleSound || !this.ctx || !this.masterGain || !this.vfs) return;
+    if (!this.vehicleSound || !this.ctx || !this.masterGain || !this.vehicleVfs) return;
     for (const [chIdx, wavPath] of this.vehicleSound.motor) {
       if (!this.motorVoices.has(chIdx) && !this.loadingMotorChannels.has(chIdx)) {
         void this.ensureMotorVoice(chIdx, wavPath);
@@ -421,13 +433,17 @@ export class TrainAudioEngine {
    */
   startHorn(kind: HornKind = 'primary'): void {
     this.unlock();
-    if (this.activeHorns.has(kind) || this.activeHornAttacks.has(kind)) return;
+    if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vehicleVfs) return;
+    if (this.activeHorns.has(kind) || this.activeHornAttacks.has(kind) || this.loadingHorns.has(kind)) {
+      return;
+    }
     const { attack, loop } = this.resolveHornPaths(kind);
     const clipPath = loop ?? attack;
     if (!clipPath) return;
 
     const gen = (this.hornGens.get(kind) ?? 0) + 1;
     this.hornGens.set(kind, gen);
+    this.loadingHorns.add(kind);
     const separateAttack = attack && loop && attack !== loop ? attack : undefined;
     void this.startHornLoop(kind, clipPath, gen, kind !== 'music', separateAttack);
   }
@@ -443,6 +459,7 @@ export class TrainAudioEngine {
     for (const k of kinds) {
       const nextGen = (this.hornGens.get(k) ?? 0) + 1;
       this.hornGens.set(k, nextGen);
+      this.loadingHorns.delete(k);
       const atkVoice = this.activeHornAttacks.get(k);
       if (atkVoice) {
         if (immediate) {
@@ -506,12 +523,25 @@ export class TrainAudioEngine {
     loop: boolean,
     attackPath?: string,
   ): Promise<void> {
-    if (!this.ctx || !this.masterGain || !this.vfs) return;
-    const [atkBuf, buf] = await Promise.all([
-      attackPath ? this.cache.getOrLoad(this.ctx, this.vfs, attackPath) : Promise.resolve(null),
-      this.cache.getOrLoad(this.ctx, this.vfs, wavPath),
-    ]);
-    if (!buf || !this.ctx || !this.masterGain || this.hornGens.get(kind) !== gen) return;
+    const vfs = this.vehicleVfs;
+    if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !vfs) {
+      if (this.hornGens.get(kind) === gen) this.loadingHorns.delete(kind);
+      return;
+    }
+    try {
+      const [atkBuf, buf] = await Promise.all([
+        attackPath ? this.cache.getOrLoad(this.ctx, vfs, attackPath) : Promise.resolve(null),
+        this.cache.getOrLoad(this.ctx, vfs, wavPath),
+      ]);
+      if (
+        !buf ||
+        !this.ctx ||
+        this.ctx.state !== 'running' ||
+        !this.masterGain ||
+        this.hornGens.get(kind) !== gen
+      ) {
+        return;
+      }
 
     const t0 = this.ctx.currentTime;
     let loopStartAt = t0;
@@ -559,6 +589,11 @@ export class TrainAudioEngine {
         gain.disconnect();
       };
     }
+    } finally {
+      if (this.hornGens.get(kind) === gen) {
+        this.loadingHorns.delete(kind);
+      }
+    }
   }
 
   /**
@@ -566,7 +601,12 @@ export class TrainAudioEngine {
    * cab/route/3D sound events based on the latest train telemetry, track pose, and platform door side.
    */
   update(telemetry: TrainTelemetrySnapshot, pose: TrackPose, doorSide = -1): void {
-    if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vfs) {
+    if (
+      !this.ctx ||
+      this.ctx.state !== 'running' ||
+      !this.masterGain ||
+      (!this.routeVfs && !this.vehicleVfs)
+    ) {
       // Keep tracking state transitions even while locked so unlocking doesn't fire stale bursts
       this.syncPrevState(telemetry);
       return;
@@ -598,7 +638,6 @@ export class TrainAudioEngine {
     this.prevReverser = t.reverser;
     this.prevDoorsClosed = t.doorsClosed;
     this.prevDistanceM = t.distanceM;
-    this.prevMrKpa = t.mrKpa;
     this.prevBcKpa = t.bcKpa;
   }
 
@@ -658,13 +697,13 @@ export class TrainAudioEngine {
       if (clip) void this.playOneShot(clip, 0.7, pan);
     }
 
-    // Air compressor chained playback: Attack -> Loop -> Release (`A-07`)
-    const mrRising = this.prevMrKpa !== null && t.mrKpa > this.prevMrKpa + 0.05;
-    if (mrRising && !this.compressorWasRunning) {
+    // Air compressor chained playback: Attack -> Loop -> Release (`A-07`, `R2-M40`)
+    const compRunning = t.compressorRunning;
+    if (compRunning && !this.compressorWasRunning) {
       this.compressorWasRunning = true;
       const gen = ++this.compressorGen;
       void this.startCompressorSequence(snd.compressor.attack, snd.compressor.loop, gen);
-    } else if (!mrRising && this.compressorWasRunning) {
+    } else if (!compRunning && this.compressorWasRunning) {
       this.compressorWasRunning = false;
       this.compressorGen += 1;
       this.fadeOutAndStopVoice(this.compressorAttackVoice, 0.03);
@@ -680,12 +719,13 @@ export class TrainAudioEngine {
     loopPath: string | undefined,
     gen: number,
   ): Promise<void> {
-    if (!this.ctx || !this.masterGain || !this.vfs || !this.compressorWasRunning) return;
+    const vfs = this.vehicleVfs;
+    if (!this.ctx || !this.masterGain || !vfs || !this.compressorWasRunning) return;
 
     // Preload attack & loop buffers concurrently so scheduling has zero decode-latency gap
     const [atkBuf, loopBuf] = await Promise.all([
-      attackPath ? this.cache.getOrLoad(this.ctx, this.vfs, attackPath) : Promise.resolve(null),
-      loopPath ? this.cache.getOrLoad(this.ctx, this.vfs, loopPath) : Promise.resolve(null),
+      attackPath ? this.cache.getOrLoad(this.ctx, vfs, attackPath) : Promise.resolve(null),
+      loopPath ? this.cache.getOrLoad(this.ctx, vfs, loopPath) : Promise.resolve(null),
     ]);
     if (!this.ctx || !this.masterGain || !this.compressorWasRunning || this.compressorGen !== gen) {
       return;
@@ -799,10 +839,11 @@ export class TrainAudioEngine {
   }
 
   private async startOthersNoiseLoop(wavPath: string, gen: number): Promise<void> {
-    if (!this.ctx || !this.masterGain || !this.vfs) return;
+    const vfs = this.vehicleVfs;
+    if (!this.ctx || !this.masterGain || !vfs) return;
     this.othersNoiseLoading = true;
     try {
-      const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
+      const buf = await this.cache.getOrLoad(this.ctx, vfs, wavPath);
       if (!buf || !this.ctx || !this.masterGain || this.othersNoiseGen !== gen) return;
       this.stopVoice(this.othersNoiseVoice);
       const source = this.ctx.createBufferSource();
@@ -822,10 +863,11 @@ export class TrainAudioEngine {
   }
 
   private async startShoeLoop(wavPath: string, gen: number, initialVol: number): Promise<void> {
-    if (!this.ctx || !this.masterGain || !this.vfs) return;
+    const vfs = this.vehicleVfs;
+    if (!this.ctx || !this.masterGain || !vfs) return;
     this.shoeVoiceLoading = true;
     try {
-      const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
+      const buf = await this.cache.getOrLoad(this.ctx, vfs, wavPath);
       if (!buf || !this.ctx || !this.masterGain || this.shoeVoiceGen !== gen) return;
       this.stopVoice(this.shoeVoice);
       const source = this.ctx.createBufferSource();
@@ -879,12 +921,13 @@ export class TrainAudioEngine {
   }
 
   private async ensureMotorVoice(chIdx: number, wavPath: string): Promise<void> {
-    if (!this.ctx || !this.masterGain || !this.vfs) return;
+    const vfs = this.vehicleVfs;
+    if (!this.ctx || !this.masterGain || !vfs) return;
     this.loadingMotorChannels.add(chIdx);
     const activeSound = this.vehicleSound;
     const gen = this.vehicleGen;
     try {
-      const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
+      const buf = await this.cache.getOrLoad(this.ctx, vfs, wavPath);
       if (!buf || !this.ctx || !this.masterGain || this.vehicleSound !== activeSound || this.vehicleGen !== gen) return;
       if (this.motorVoices.has(chIdx)) return;
 
@@ -898,7 +941,9 @@ export class TrainAudioEngine {
       source.start();
       this.motorVoices.set(chIdx, { source, gain, path: wavPath });
     } finally {
-      this.loadingMotorChannels.delete(chIdx);
+      if (this.vehicleGen === gen) {
+        this.loadingMotorChannels.delete(chIdx);
+      }
     }
   }
 
@@ -954,9 +999,10 @@ export class TrainAudioEngine {
   }
 
   private async switchRunVoice(path: string, gen: number): Promise<void> {
-    if (!this.ctx || !this.masterGain || !this.vfs) return;
+    const vfs = this.vehicleVfs;
+    if (!this.ctx || !this.masterGain || !vfs) return;
     const activeSound = this.vehicleSound;
-    const buf = await this.cache.getOrLoad(this.ctx, this.vfs, path);
+    const buf = await this.cache.getOrLoad(this.ctx, vfs, path);
     if (
       !buf ||
       !this.ctx ||
@@ -980,9 +1026,10 @@ export class TrainAudioEngine {
   }
 
   private async switchFlangeVoice(path: string, gen: number): Promise<void> {
-    if (!this.ctx || !this.masterGain || !this.vfs) return;
+    const vfs = this.vehicleVfs;
+    if (!this.ctx || !this.masterGain || !vfs) return;
     const activeSound = this.vehicleSound;
-    const buf = await this.cache.getOrLoad(this.ctx, this.vfs, path);
+    const buf = await this.cache.getOrLoad(this.ctx, vfs, path);
     if (
       !buf ||
       !this.ctx ||
@@ -1019,7 +1066,7 @@ export class TrainAudioEngine {
     );
     for (const trig of crossedSounds) {
       const path = this.routeMap.sounds.get(trig.soundKey);
-      if (path) void this.playOneShot(path, 0.7);
+      if (path) void this.playOneShot(path, 0.7, 0, 'route');
     }
 
     // `JointNoise.Play(idx)` -> vehicle `[Switch]` sound triggers (`A-02`)
@@ -1045,7 +1092,7 @@ export class TrainAudioEngine {
   }
 
   private updateSound3D(distanceM: number, playerSpeedMs: number, now: number): void {
-    if (!this.routeMap || !this.ctx || !this.masterGain || !this.vfs) return;
+    if (!this.routeMap || !this.ctx || !this.masterGain || !this.routeVfs) return;
     this.lastPlayerDistanceM = distanceM;
     const RANGE_M = 160;
     const placements = this.routeMap.sound3DPlacements;
@@ -1092,7 +1139,7 @@ export class TrainAudioEngine {
     playerDistanceM: number,
     playerSpeedMs: number,
   ): void {
-    if (!this.routeMap || !this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vfs) {
+    if (!this.routeMap || !this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.routeVfs) {
       return;
     }
     this.lastPlayerDistanceM = playerDistanceM;
@@ -1149,12 +1196,13 @@ export class TrainAudioEngine {
     refDistance: number,
     dopplerRate: number,
   ): Promise<void> {
-    if (!this.ctx || !this.masterGain || !this.vfs) return;
+    const vfs = this.routeVfs;
+    if (!this.ctx || !this.masterGain || !vfs) return;
     this.loading3D.add(index);
     const activeMap = this.routeMap;
     const gen = this.routeGen;
     try {
-      const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
+      const buf = await this.cache.getOrLoad(this.ctx, vfs, wavPath);
       if (!buf || !this.ctx || !this.masterGain || this.routeMap !== activeMap || this.routeGen !== gen) return;
       if (this.active3D.has(index)) return;
       const placement = activeMap?.sound3DPlacements[index];
@@ -1163,7 +1211,9 @@ export class TrainAudioEngine {
       const voice = this.createSound3DVoice(index, buf, x, y, relZ, refDistance, dopplerRate);
       this.active3D.set(index, voice);
     } finally {
-      this.loading3D.delete(index);
+      if (this.routeGen === gen) {
+        this.loading3D.delete(index);
+      }
     }
   }
 
@@ -1176,19 +1226,22 @@ export class TrainAudioEngine {
     refDistance: number,
     dopplerRate: number,
   ): Promise<void> {
-    if (!this.ctx || !this.masterGain || !this.vfs) return;
+    const vfs = this.routeVfs;
+    if (!this.ctx || !this.masterGain || !vfs) return;
     this.loadingAi3D.add(id);
     const activeMap = this.routeMap;
     const gen = this.routeGen;
     try {
-      const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
+      const buf = await this.cache.getOrLoad(this.ctx, vfs, wavPath);
       if (!buf || !this.ctx || !this.masterGain || this.routeMap !== activeMap || this.routeGen !== gen) return;
       if (this.activeAi3D.has(id) || !this.activeAiKeepIds.has(id)) return;
 
       const voice = this.createSound3DVoice(id, buf, x, y, relZ, refDistance, dopplerRate);
       this.activeAi3D.set(id, voice);
     } finally {
-      this.loadingAi3D.delete(id);
+      if (this.routeGen === gen) {
+        this.loadingAi3D.delete(id);
+      }
     }
   }
 
@@ -1246,7 +1299,7 @@ export class TrainAudioEngine {
    * - `ATS_SOUND_PLAY` (`1`) triggers one-shot
    */
   updatePluginSounds(soundCommands: Int32Array): void {
-    if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vfs || !this.vehicleSound) {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vehicleVfs || !this.vehicleSound) {
       return;
     }
     const atsMap = this.vehicleSound.ats;
@@ -1292,12 +1345,13 @@ export class TrainAudioEngine {
   }
 
   private async startAtsLoop(idx: number, wavPath: string, gen: number): Promise<void> {
-    if (!this.ctx || !this.masterGain || !this.vfs) {
+    const vfs = this.vehicleVfs;
+    if (!this.ctx || !this.masterGain || !vfs) {
       if (this.loadingAtsSounds.get(idx) === gen) this.loadingAtsSounds.delete(idx);
       return;
     }
     try {
-      const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
+      const buf = await this.cache.getOrLoad(this.ctx, vfs, wavPath);
       if (
         !buf ||
         !this.ctx ||
@@ -1330,14 +1384,30 @@ export class TrainAudioEngine {
     if (!this.routeMap) return;
     const wavPath = this.routeMap.sounds.get(soundKey.toLowerCase());
     if (wavPath) {
-      void this.playOneShot(wavPath, 0.72);
+      void this.playOneShot(wavPath, 0.72, 0, 'route');
     }
   }
 
-  private async playOneShot(vfsPath: string, volume: number, pan = 0): Promise<void> {
-    if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vfs) return;
-    const buf = await this.cache.getOrLoad(this.ctx, this.vfs, vfsPath);
-    if (!buf || !this.ctx || !this.masterGain) return;
+  private async playOneShot(
+    vfsPath: string,
+    volume: number,
+    pan = 0,
+    sourceKind: 'vehicle' | 'route' = 'vehicle',
+  ): Promise<void> {
+    const vfs = sourceKind === 'route' ? this.routeVfs : this.vehicleVfs;
+    if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !vfs) return;
+    const gen = sourceKind === 'route' ? this.routeGen : this.vehicleGen;
+    const buf = await this.cache.getOrLoad(this.ctx, vfs, vfsPath);
+    const currentGen = sourceKind === 'route' ? this.routeGen : this.vehicleGen;
+    if (
+      !buf ||
+      !this.ctx ||
+      this.ctx.state !== 'running' ||
+      !this.masterGain ||
+      currentGen !== gen
+    ) {
+      return;
+    }
     const source = this.ctx.createBufferSource();
     source.buffer = buf;
     const gain = this.ctx.createGain();
