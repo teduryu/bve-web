@@ -92,6 +92,8 @@ let activeTab: 'route' | 'audit' = 'route';
 let controlMode: RouteControlMode = 'drive';
 let isAuditing = false;
 let isScrubbing = false;
+let isRoutePlaying = false;
+let hasTimetableStops = false;
 
 const TIER_LABELS: Record<ReadinessTier, string> = {
   ready_for_ms1: 'MS1 着手可能（テキスト .x / DLL 依存なし）',
@@ -124,6 +126,8 @@ function setAuditControlsDisabled(disabled: boolean): void {
   btnExportJson.disabled = disabled;
   btnDirPicker.disabled = disabled;
   btnDemo.disabled = disabled;
+  inputWebkitDir.disabled = disabled;
+  inputZip.disabled = disabled;
 }
 
 function setActiveTab(tab: 'route' | 'audit'): void {
@@ -172,6 +176,7 @@ function updateRouteHud(hud: RouteHudState): void {
   if (!isScrubbing) {
     routeDistSlider.value = String(Math.round(hud.distance));
   }
+  isRoutePlaying = hud.playing;
   btnRoutePlay.textContent = hud.playing ? '⏸ 一時停止' : '▶ 走行再生';
 
   // Update MS2 cab readout & button highlight states
@@ -207,7 +212,8 @@ function updateRouteHud(hud: RouteHudState): void {
 
   // MS4 Timetable & Stop Accuracy HUD
   const st = hud.station;
-  if (chkTimetable.checked && st.timetable.length > 0) {
+  hasTimetableStops = st.timetable.length > 0;
+  if (chkTimetable.checked && hasTimetableStops) {
     timetableHudEl.classList.remove('hidden');
     const clockStr = formatSecToBveTime(st.simTimeSec);
     const startIdx = Math.max(0, st.currentStopIndex);
@@ -282,11 +288,26 @@ function ensureViewport(): XPreviewViewport {
   return previewViewport;
 }
 
+function resetRouteControlsOnError(message: string): void {
+  routeViewer?.clearRoute();
+  isRoutePlaying = false;
+  hasTimetableStops = false;
+  btnRoutePlay.textContent = '▶ 走行再生';
+  timetableHudEl.classList.add('hidden');
+  routeDistSlider.min = '0';
+  routeDistSlider.max = '0';
+  routeDistSlider.value = '0';
+  routeStationSelect.innerHTML = '<option value="">駅データなし</option>';
+  routeStationSelect.disabled = true;
+  routeSummaryEl.textContent = '';
+  routeHudEl.textContent = message;
+}
+
 async function loadSelectedRouteInto3D(vfs: VirtualFileSystem, report: AuditReport): Promise<void> {
   const scenarioPath = report.selectedScenarioPath;
   const firstRoute = selectWeightedPath(report.scenario?.routes ?? [])?.path;
   if (!scenarioPath || !firstRoute) {
-    routeHudEl.textContent = 'このシナリオには有効な Route 指定がありません。';
+    resetRouteControlsOnError('このシナリオには有効な Route 指定がありません。');
     return;
   }
 
@@ -337,7 +358,7 @@ async function loadSelectedRouteInto3D(vfs: VirtualFileSystem, report: AuditRepo
     routeSummaryEl.textContent =
       `${vehicleNote} | 距離程 ${stats.minDistance.toFixed(0)}m〜${stats.maxDistance.toFixed(0)}m | 登録ストラクチャ ${stats.structureDefinitions.toLocaleString()} 種 | 配置 ${stats.totalPlacements.toLocaleString()}${putBetweenNote}${aiNote}`;
   } catch (err) {
-    routeHudEl.textContent = `路線読み込みエラー: ${(err as Error).message}`;
+    resetRouteControlsOnError(`路線読み込みエラー: ${(err as Error).message}`);
   }
 }
 
@@ -519,12 +540,12 @@ function renderReport(report: AuditReport): void {
 async function runAudit(vfs: VirtualFileSystem, scenarioPath?: string): Promise<void> {
   if (isAuditing) return;
   const isNewVfs = currentVfs !== vfs;
-  currentVfs = vfs;
   setAuditControlsDisabled(true);
   setStatus(`「${vfs.label}」(${vfs.fileCount.toLocaleString()} ファイル) を解析中...`);
 
   try {
     const report = await auditVfs(vfs, scenarioPath);
+    currentVfs = vfs;
     currentReport = report;
 
     if (report.discoveredScenarios.length > 0) {
@@ -579,7 +600,7 @@ chkCabPanel.addEventListener('change', () => {
 });
 
 chkTimetable.addEventListener('change', () => {
-  timetableHudEl.classList.toggle('hidden', !chkTimetable.checked);
+  timetableHudEl.classList.toggle('hidden', !chkTimetable.checked || !hasTimetableStops);
 });
 
 safetyModeSelect.addEventListener('change', () => {
@@ -608,8 +629,7 @@ btnWsBridge.addEventListener('click', () => {
 
 btnRoutePlay.addEventListener('click', () => {
   if (!routeViewer) return;
-  const isCurrentlyPlaying = btnRoutePlay.textContent?.includes('一時停止');
-  routeViewer.setPlaying(!isCurrentlyPlaying);
+  routeViewer.setPlaying(!isRoutePlaying);
 });
 
 routeSpeedSlider.addEventListener('input', () => {
@@ -719,6 +739,7 @@ function releaseAllHeldInputs(): void {
   }
   heldAtsKeys.clear();
   heldHorns.clear();
+  releaseGamepadInputs();
 }
 
 window.addEventListener('blur', releaseAllHeldInputs);
@@ -766,6 +787,7 @@ window.addEventListener('keydown', (e) => {
       break;
     }
     case 'toggle_doors':
+      if (e.repeat) break;
       routeViewer.audioEngine.unlock();
       routeViewer.trainPhysics.toggleDoors();
       routeViewer.notifyPhysicsChanged();
@@ -785,18 +807,22 @@ window.addEventListener('keydown', (e) => {
       }
       break;
     case 'toggle_timetable':
+      if (e.repeat) break;
       chkTimetable.checked = !chkTimetable.checked;
       chkTimetable.dispatchEvent(new Event('change'));
       break;
     case 'toggle_cab_panel':
+      if (e.repeat) break;
       chkCabPanel.checked = !chkCabPanel.checked;
       chkCabPanel.dispatchEvent(new Event('change'));
       break;
     case 'toggle_const_speed':
+      if (e.repeat) break;
       routeViewer.trainPhysics.toggleConstantSpeed();
       routeViewer.notifyPhysicsChanged();
       break;
     case 'toggle_holding_brake':
+      if (e.repeat) break;
       routeViewer.trainPhysics.toggleHoldingBrake();
       routeViewer.notifyPhysicsChanged();
       break;
@@ -807,10 +833,10 @@ window.addEventListener('keyup', (e) => {
   if (!routeViewer) return;
   // Pass ignoreModifiers=false so releasing a held ATS/horn key while Ctrl/Alt/Meta is pressed still fires release
   const action = mapKeyboardEventToBveAction(e, false);
-  if (action?.kind === 'ats_key' && (heldAtsKeys.has(action.key) || (activeTab === 'route' && controlMode === 'drive'))) {
+  if (action?.kind === 'ats_key' && heldAtsKeys.has(action.key)) {
     heldAtsKeys.delete(action.key);
     routeViewer.releaseAtsKey(action.key);
-  } else if (action?.kind === 'horn' && (heldHorns.has(action.hornType) || (activeTab === 'route' && controlMode === 'drive'))) {
+  } else if (action?.kind === 'horn' && heldHorns.has(action.hornType)) {
     heldHorns.delete(action.hornType);
     routeViewer.stopHorn(action.hornType);
   }
@@ -898,6 +924,8 @@ function pollGamepad(): void {
       routeViewer.notifyPhysicsChanged();
     }
     prevGpDoor = mapped.doorTogglePressed;
+  } else {
+    releaseGamepadInputs();
   }
   gamepadRafId = requestAnimationFrame(pollGamepad);
 }
@@ -980,7 +1008,11 @@ btnDemo.addEventListener('click', async () => {
 
 scenarioSelect.addEventListener('change', async () => {
   if (!currentVfs) return;
-  await runAudit(currentVfs, scenarioSelect.value);
+  try {
+    await runAudit(currentVfs, scenarioSelect.value);
+  } catch (err) {
+    setStatus(`シナリオ切替エラー: ${(err as Error).message}`);
+  }
 });
 
 btnExportJson.addEventListener('click', () => {

@@ -17,7 +17,8 @@ export async function loadBuiltInDemoVfs(): Promise<MemoryVfs> {
   const entries: Record<string, Uint8Array> = {};
   await Promise.all(
     manifest.files.map(async (relPath) => {
-      const res = await fetch(`${baseUrl}${relPath}`);
+      const encodedPath = relPath.split('/').map(encodeURIComponent).join('/');
+    const res = await fetch(`${baseUrl}${encodedPath}`);
       if (!res.ok) {
         throw new Error(`Failed to fetch fixture file: ${relPath} (${res.status})`);
       }

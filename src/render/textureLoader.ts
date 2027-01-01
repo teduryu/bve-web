@@ -106,6 +106,9 @@ export class VfsTextureLoader {
 
   loadRelative(baseModelPath: string, textureFilename: string): Promise<TextureLoadResult> {
     const resolvedPath = resolveRelativePath(baseModelPath, textureFilename);
+    if (this.disposed) {
+      return Promise.resolve({ texture: null, resolvedPath });
+    }
     const key = resolvedPath.toLowerCase();
     const existing = this.cache.get(key);
     if (existing) return existing;
@@ -128,6 +131,7 @@ export class VfsTextureLoader {
 
     try {
       const bytes = await this.vfs.readBytes(resolvedPath);
+      if (this.disposed) return { texture: null, resolvedPath };
 
       if (ext === '.dds') {
         const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;

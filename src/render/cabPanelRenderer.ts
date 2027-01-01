@@ -601,7 +601,7 @@ export class CabPanelRenderer {
     ctx.translate(layout.offsetX, layout.offsetY);
     ctx.scale(layout.scale, layout.scale);
 
-    const safeDt = Math.min(0.05, Math.max(0.001, dt));
+    const safeDt = Math.min(0.05, Math.max(0, dt));
 
     // 1. Negative-layer elements behind `[This]` (V-15)
     for (const el of this.panel.elements) {
@@ -837,8 +837,21 @@ export class CabPanelRenderer {
             : st.isPass
               ? '通過'
               : '--:--:--';
-      ctx.fillText(st.name.slice(0, 7), el.x + 6, y);
-      ctx.fillText(depStr, el.x + el.width - 56, y);
+      const padX = 6;
+      const depWidth = ctx.measureText(depStr).width;
+      const maxNameWidth = Math.max(0, el.width - padX * 2 - depWidth - 6);
+      if (maxNameWidth > 4) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(el.x + padX, y - 12, maxNameWidth, rowH);
+        ctx.clip();
+        ctx.textAlign = 'left';
+        ctx.fillText(st.name, el.x + padX, y, maxNameWidth);
+        ctx.restore();
+      }
+      ctx.textAlign = 'right';
+      ctx.fillText(depStr, el.x + el.width - padX, y);
+      ctx.textAlign = 'left';
     });
     ctx.restore();
   }

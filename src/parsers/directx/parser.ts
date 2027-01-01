@@ -137,6 +137,7 @@ export function parseDirectXText(input: Uint8Array | string): DirectXSceneIR {
   const floatRaw = headerStr.slice(12, 16).trim();
   const floatBits: 32 | 64 = floatRaw === '0064' ? 64 : 32;
 
+  const warnings: string[] = [];
   let tokens: XToken[];
   if (formatRaw === 'txt') {
     if (typeof input === 'string') {
@@ -151,7 +152,7 @@ export function parseDirectXText(input: Uint8Array | string): DirectXSceneIR {
     if (!rawBytes) {
       throw new DirectXParseError('Binary DirectX .x requires Uint8Array input.');
     }
-    tokens = tokenizeDirectXBinary(rawBytes.subarray(bomOffset + 16), floatBits);
+    tokens = tokenizeDirectXBinary(rawBytes.subarray(bomOffset + 16), floatBits, warnings);
   } else if (formatRaw === 'tzip') {
     if (!rawBytes) {
       throw new DirectXParseError('Compressed DirectX .x (tzip) requires Uint8Array input.');
@@ -165,14 +166,12 @@ export function parseDirectXText(input: Uint8Array | string): DirectXSceneIR {
       throw new DirectXParseError('Compressed DirectX .x (bzip) requires Uint8Array input.');
     }
     const decompressed = decompressDirectXMszip(rawBytes.subarray(bomOffset + 16));
-    tokens = tokenizeDirectXBinary(decompressed, floatBits);
+    tokens = tokenizeDirectXBinary(decompressed, floatBits, warnings);
   } else {
     throw new DirectXParseError(`Unsupported DirectX .x format "${formatRaw}".`);
   }
 
   const cursor = new TokenCursor(tokens);
-
-  const warnings: string[] = [];
   const warnedUnknown = new Set<string>();
   const topMeshes: DirectXMesh[] = [];
   const topFrames: DirectXFrame[] = [];

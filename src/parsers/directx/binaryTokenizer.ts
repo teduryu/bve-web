@@ -150,7 +150,11 @@ export function decompressDirectXMszip(payload: Uint8Array): Uint8Array {
  * Tokenizes the binary body of a DirectX `.x` file (`bin 0032` or `bin 0064`)
  * into the exact same `XToken[]` stream used by the text `.x` parser.
  */
-export function tokenizeDirectXBinary(body: Uint8Array, floatBits: 32 | 64): XToken[] {
+export function tokenizeDirectXBinary(
+  body: Uint8Array,
+  floatBits: 32 | 64,
+  warnings?: string[],
+): XToken[] {
   const tokens: XToken[] = [];
   const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
   let offset = 0;
@@ -253,8 +257,10 @@ export function tokenizeDirectXBinary(body: Uint8Array, floatBits: 32 | 64): XTo
       // Structural punctuation inside template definitions (skipped safely by parser)
       continue;
     } else {
-      // Unknown token: skip safely
-      continue;
+      warnings?.push(
+        `Unknown binary DirectX .x token 0x${tokId.toString(16).padStart(4, '0')} at offset ${offset - 2}; stopping binary tokenization.`,
+      );
+      break;
     }
   }
 
