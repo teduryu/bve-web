@@ -36,6 +36,7 @@ export {
 export {
   AiTrainManager,
   type ActiveAiCarInstance,
+  type ActiveAiSound3DInstance,
   type AiTrainPhase,
 } from './aiTrainManager.ts';
 export {

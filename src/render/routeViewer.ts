@@ -1137,6 +1137,24 @@ export class RouteViewer3D {
       const activeDoorSide =
         this.stationController.getHudSnapshot(this.currentDistance).nextStop?.doorSide ?? -1;
       this.audio.update(telemetry, activePose, activeDoorSide);
+      const aiSounds = this.aiTrainManager.getActiveSounds3D();
+      if (aiSounds.length > 0 && this.alignment) {
+        const emitters = aiSounds.map((s) => {
+          const pAi = this.alignment!.sampleTrackPose(s.trackKey, s.distanceM);
+          const pOwn = this.alignment!.sampleOwnPose(s.distanceM);
+          return {
+            id: s.instanceKey,
+            soundKey: s.soundKey,
+            distanceM: s.distanceM,
+            relX: pAi.x - pOwn.x + s.x,
+            relY: pAi.y - pOwn.y + s.y,
+            velocityTrackMs: s.velocityTrackMs,
+          };
+        });
+        this.audio.updateAiSounds3D(emitters, telemetry.distanceM, telemetry.speedMs);
+      } else {
+        this.audio.updateAiSounds3D([], telemetry.distanceM, telemetry.speedMs);
+      }
       this.emitHud(false);
     }
 

@@ -13,7 +13,9 @@ export {
 export {
   formatSecToBveTime,
   getDataStartLineIndex,
+  parseAiTrainFile,
   parseAiTrainFileText,
+  type ParsedAiTrainFile,
   parseBveHeaderLine,
   parseBveTimeToSec,
   parseSignalListText,
@@ -25,6 +27,7 @@ export type {
   AdhesionEvent,
   AiTrainCar,
   AiTrainDefinition,
+  AiTrainSound3D,
   AiTrainStop,
   BeaconEvent,
   BveFileHeader,

@@ -246,6 +246,14 @@ export interface AiTrainStop {
   maxSpeedKmh: number;
 }
 
+export interface AiTrainSound3D {
+  soundKey: string;
+  /** Offset along track from train head (m) */
+  distance: number;
+  x: number;
+  y: number;
+}
+
 export interface AiTrainDefinition {
   key: string;
   filePath: string;
@@ -253,6 +261,7 @@ export interface AiTrainDefinition {
   direction: 1 | -1;
   enableTimeSec: number | null;
   cars: AiTrainCar[];
+  sounds3D?: AiTrainSound3D[];
   stops: AiTrainStop[];
 }
 
@@ -304,6 +313,8 @@ export interface ParsedRouteMap {
   irregularities: IrregularityEvent[];
   sounds: Map<string, string>;
   sounds3D: Map<string, string>;
+  /** Reference distance (m) from 3rd column of `Sound3D.Load` list (`A-06`) */
+  sounds3DRefDistances: Map<string, number>;
   soundTriggers: RouteSoundTrigger[];
   sound3DPlacements: RouteSound3DPlacement[];
   rollingNoiseChanges: Array<{ distance: number; index: number }>;
