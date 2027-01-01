@@ -52,6 +52,29 @@ export interface VehicleDynamicsParameters {
   curveResistanceFactor: number;
 }
 
+export interface VehicleControlParameters {
+  /** Traction notch-up response delay (s) */
+  powerDelayUpSec: number;
+  /** Traction notch-down response delay (s) */
+  powerDelayDownSec: number;
+  /** Service brake notch-up response delay (s) */
+  brakeDelayUpSec: number;
+  /** Service brake notch-down response delay (s) */
+  brakeDelayDownSec: number;
+  /** Optional longitudinal jerk limit (m/s^3); null disables jerk limiting */
+  jerkLimitMs3: number | null;
+  /** Whether the vehicle equips ConstantSpeedControl (定速制御) */
+  hasConstantSpeedControl: boolean;
+  /** Minimum speed (km/h) to engage constant speed control */
+  constantSpeedMinKmh: number;
+  /** Whether the vehicle equips HoldingBrake (抑速ブレーキ) */
+  hasHoldingBrake: boolean;
+  /** Holding brake nominal deceleration (m/s^2) */
+  holdingBrakeDecelMs2: number;
+  /** Torque reduction factor during wheel-slip re-adhesion (0.2..0.95) */
+  reAdhesionFactor: number;
+}
+
 export interface VehicleParameters {
   firstCar: 'M' | 'T';
   loadCompensating: boolean;
@@ -97,6 +120,8 @@ export interface VehicleParameters {
   pneumatic: PneumaticPipeParameters;
   /** Rotary inertia and Davis running/curve resistance parameters */
   dynamics: VehicleDynamicsParameters;
+  /** Asymmetric lever delays, jerk limit, constant-speed/holding brake, and re-adhesion */
+  control: VehicleControlParameters;
 }
 
 export interface ForceCurveRow {

@@ -58,6 +58,18 @@ export function createDefaultVehicleParameters(): VehicleParameters {
       resistanceC: null,
       curveResistanceFactor: 0.6,
     },
+    control: {
+      powerDelayUpSec: 0.25,
+      powerDelayDownSec: 0.08,
+      brakeDelayUpSec: 0.15,
+      brakeDelayDownSec: 0.12,
+      jerkLimitMs3: null,
+      hasConstantSpeedControl: false,
+      constantSpeedMinKmh: 15,
+      hasHoldingBrake: false,
+      holdingBrakeDecelMs2: 0.35,
+      reAdhesionFactor: 0.55,
+    },
   };
 }
 
@@ -122,6 +134,10 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
       } else if (key === 'braketext' || key === 'brakenotchtext') {
         const parts = val.split(',').map((s) => s.trim()).filter(Boolean);
         if (parts.length > 0) params.brakeLabels = parts;
+      } else if (key === 'constantspeedcontrol' || key === 'constantspeed') {
+        params.control.hasConstantSpeedControl = val.toLowerCase() === 'true' || parseNum(val, 0) > 0;
+      } else if (key === 'holdingbrake' || key === 'holdingbrakenotch' || key === 'holdingbrakecount') {
+        params.control.hasHoldingBrake = val.toLowerCase() === 'true' || parseNum(val, 0) > 0;
       }
     } else if (section === 'dynamics') {
       if (key === 'motorcarweight') params.motorcarWeightKg = Math.max(1000, parseNum(val, 32000));
@@ -150,6 +166,9 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
         params.dynamics.resistanceC = Math.max(0, parseNum(val, 0));
       } else if (key === 'curveresistance' || key === 'curveresistancefactor') {
         params.dynamics.curveResistanceFactor = Math.max(0, parseNum(val, params.dynamics.curveResistanceFactor));
+      } else if (key === 'jerklimit' || key === 'maxjerk') {
+        const j = parseNum(val, 0);
+        params.control.jerkLimitMs3 = j > 0 ? j : null;
       }
     } else if (section === 'resistance') {
       if (key === 'a' || key === 'runningresistancea') {
@@ -170,7 +189,19 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
           .filter((n) => Number.isFinite(n));
         if (nums.length >= 2) params.bcPressureRates = nums;
       } else if (key === 'leverdelay') {
-        params.brakeLeverDelaySec = Math.max(0, parseNum(val, params.brakeLeverDelaySec));
+        const d = Math.max(0, parseNum(val, params.brakeLeverDelaySec));
+        params.brakeLeverDelaySec = d;
+        params.control.brakeDelayUpSec = d;
+        params.control.brakeDelayDownSec = d;
+      } else if (key === 'delayup' || key === 'brakedelayup') {
+        params.control.brakeDelayUpSec = Math.max(0, parseNum(val, params.control.brakeDelayUpSec));
+      } else if (key === 'delaydown' || key === 'brakedelaydown') {
+        params.control.brakeDelayDownSec = Math.max(0, parseNum(val, params.control.brakeDelayDownSec));
+      } else if (key === 'jerklimit' || key === 'maxjerk') {
+        const j = parseNum(val, 0);
+        params.control.jerkLimitMs3 = j > 0 ? j : null;
+      } else if (key === 'holdingbrakedecel') {
+        params.control.holdingBrakeDecelMs2 = Math.max(0.05, parseNum(val, params.control.holdingBrakeDecelMs2));
       } else if (key === 'controltype' || key === 'type') {
         const low = val.toLowerCase();
         if (low === 'smee') params.brakeControlType = 'smee';
@@ -221,8 +252,29 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
       }
     } else if (section === 'maincircuit') {
       if (key === 'brakepriority') params.brakePriority = val.toLowerCase() !== 'false';
-      else if (key === 'leverdelay') params.powerLeverDelaySec = Math.max(0, parseNum(val, params.powerLeverDelaySec));
-      else if (key === 'regenerationlimit') params.regenerationLimitKmh = Math.max(0, parseNum(val, params.regenerationLimitKmh));
+      else if (key === 'leverdelay') {
+        const d = Math.max(0, parseNum(val, params.powerLeverDelaySec));
+        params.powerLeverDelaySec = d;
+        params.control.powerDelayUpSec = d;
+        params.control.powerDelayDownSec = d;
+      } else if (key === 'delayup' || key === 'powerdelayup') {
+        params.control.powerDelayUpSec = Math.max(0, parseNum(val, params.control.powerDelayUpSec));
+      } else if (key === 'delaydown' || key === 'powerdelaydown') {
+        params.control.powerDelayDownSec = Math.max(0, parseNum(val, params.control.powerDelayDownSec));
+      } else if (key === 'regenerationlimit') {
+        params.regenerationLimitKmh = Math.max(0, parseNum(val, params.regenerationLimitKmh));
+      } else if (key === 'constantspeedcontrol' || key === 'constantspeed') {
+        params.control.hasConstantSpeedControl = val.toLowerCase() === 'true' || parseNum(val, 0) > 0;
+      } else if (key === 'constantspeedmin') {
+        params.control.constantSpeedMinKmh = Math.max(0, parseNum(val, params.control.constantSpeedMinKmh));
+      } else if (key === 'holdingbrake') {
+        params.control.hasHoldingBrake = val.toLowerCase() === 'true' || parseNum(val, 0) > 0;
+      } else if (key === 'jerklimit' || key === 'maxjerk') {
+        const j = parseNum(val, 0);
+        params.control.jerkLimitMs3 = j > 0 ? j : null;
+      } else if (key === 'readhesionfactor' || key === 'readhesionrate') {
+        params.control.reAdhesionFactor = Math.max(0.2, Math.min(0.95, parseNum(val, params.control.reAdhesionFactor)));
+      }
     } else if (section === 'door') {
       if (key === 'closetime') params.doorCloseTimeSec = Math.max(0, parseNum(val, params.doorCloseTimeSec));
     } else if (section === 'viewpoint') {

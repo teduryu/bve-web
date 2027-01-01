@@ -386,9 +386,9 @@ export function evaluatePanelSubject(
     case 'ms':
       return ms;
     case 'constspeed':
-      return extra?.constSpeed ? 1 : 0;
+      return (extra?.constSpeed ?? t.constSpeedActive) ? 1 : 0;
     case 'holdingbrake':
-      return extra?.holdingBrake ? 1 : 0;
+      return (extra?.holdingBrake ?? t.holdingBrakeActive) ? 1 : 0;
     default: {
       if (s.startsWith('ats')) {
         const idx = Number.parseInt(s.slice(3), 10);

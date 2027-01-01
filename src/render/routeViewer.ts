@@ -21,7 +21,9 @@ import {
   SignalManager,
   StandardSafetyPlugin,
   StationController,
+  CabVibrationModel,
   TrainPhysicsEngine,
+  type CabVibrationOffset,
   WsSafetyPlugin,
   type SafetyHudSnapshot,
   type SafetyMode,
@@ -132,6 +134,8 @@ export class RouteViewer3D {
   private readonly atsSound = new Int32Array(256);
   private mode: RouteControlMode = 'drive';
   private cabViewOffset = { x: -0.75, y: 2.4, z: 0.8 };
+  private readonly cabVibration = new CabVibrationModel();
+  private lastCabVib: CabVibrationOffset = { offsetX: 0, offsetY: 0, pitchRad: 0, rollRad: 0 };
 
   private readonly modelCache = new Map<string, BuiltXModel | null>();
   private readonly pendingLoads = new Set<string>();
@@ -921,8 +925,8 @@ export class RouteViewer3D {
   private updateCameraFromPose(pose: TrackPose): void {
     const baseMat = trackPoseToThreeMatrix(pose, 3);
     const eyeLocal = new THREE.Vector3(
-      this.cabViewOffset.x,
-      this.cabViewOffset.y,
+      this.cabViewOffset.x + this.lastCabVib.offsetX,
+      this.cabViewOffset.y + this.lastCabVib.offsetY,
       this.cabViewOffset.z,
     ).applyMatrix4(baseMat);
     this.camera.position.copy(eyeLocal);
@@ -930,7 +934,12 @@ export class RouteViewer3D {
 
     const lookQuat = new THREE.Quaternion().setFromRotationMatrix(baseMat);
     const offsetQuat = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(this.lookPitchOffset, this.lookYawOffset, 0, 'YXZ'),
+      new THREE.Euler(
+        this.lookPitchOffset + this.lastCabVib.pitchRad,
+        this.lookYawOffset,
+        this.lastCabVib.rollRad,
+        'YXZ',
+      ),
     );
     lookQuat.multiply(offsetQuat);
     this.camera.quaternion.copy(lookQuat);
@@ -1046,6 +1055,7 @@ export class RouteViewer3D {
           powerNotch: handles.power,
           brakeNotch: handles.brake,
           atsPanel: this.atsPanel,
+          adhesion: this.envSampler?.sampleAdhesion(this.currentDistance) ?? null,
         });
 
         // 4. Step station timetable controller (stop accuracy, dwell, melodies)
@@ -1091,6 +1101,17 @@ export class RouteViewer3D {
       this.updateAiTrains(dt, simTimeForWorld);
       this.updateSignalObjects(simTimeForWorld);
       const activePose = this.alignment.sampleOwnPose(this.currentDistance);
+      this.lastCabVib =
+        this.mode === 'drive'
+          ? this.cabVibration.step(
+              dt,
+              this.currentDistance,
+              telemetry.speedMs,
+              telemetry.accelMs2,
+              activePose.curvature,
+              this.envSampler?.sampleIrregularity(this.currentDistance) ?? null,
+            )
+          : { offsetX: 0, offsetY: 0, pitchRad: 0, rollRad: 0 };
       this.updateCameraFromPose(activePose);
       this.cabPanel?.render(telemetry, dt, {
         cabIlluminance: this.envSampler?.sampleCabIlluminance(this.currentDistance) ?? 1.0,
@@ -1107,6 +1128,8 @@ export class RouteViewer3D {
 
   clearRoute(): void {
     this.playing = false;
+    this.cabVibration.reset();
+    this.lastCabVib = { offsetX: 0, offsetY: 0, pitchRad: 0, rollRad: 0 };
     for (const inst of this.activeInstances.values()) {
       this.structuresGroup.remove(inst.object);
       for (const geom of inst.ownedGeometries) {

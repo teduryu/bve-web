@@ -23,7 +23,7 @@
 | **MS6** | **#14** | `PutBetween` 厳密化・GPUリーク・線形補間 | `R-04, R-11, R-12, R-15, R-19` (5) | 完了 |
 | **MS6** | **#15** | DirectX MSZIP/Shift-JIS・透過・`InstancedMesh` | `R-06..09, R-13` (5) | 完了 |
 | **MS7** | **#16** | 空気ブレーキ管（`ER`/`BP`/`SAP`）＆電空協調 | `V-03, V-04, V-10, V-11, V-13, V-17, V-20` (7) | 完了 |
-| **MS7** | **#17** | 粘着・空転再粘着・定速/抑速・運転台揺れ | `V-09, V-12` (2) | 未着手 |
+| **MS7** | **#17** | 粘着・空転再粘着・定速/抑速・運転台揺れ | `V-09, V-12` (2) | 完了 |
 | **MS8** | **#18** | 地上子・保安装置・DLLブリッジ・BVE5キー操作 | `A-03, A-04, A-09, A-10, A-17` (5) | 未着手 |
 | **MS8** | **#19** | 駅停車・時刻表・AI列車挙動・シナリオ重み | `A-11..13, A-15, R-10` (5) | 未着手 |
 | **MS9** | **#20** | 自車音響完全化（`[Ats]`・分岐器・補機・警笛） | `A-01, A-02, A-05, A-07, A-08, A-14, A-16, A-18` (8) | 未着手 |
@@ -67,10 +67,10 @@
 - [x] **V-06** [High / PR #13] `[Needle]` の `StopPin`/`Backstop`/`Tilt` 実装および `NaturalFreq` 28 rad/s 上限撤廃
 - [x] **V-07** [High / PR #13] パネル `Subject` 変数追加（`hour`, `min`, `sec`, `ms`, `constspeed`, `holdingbrake`, 桁分解 `kmph100`/`10`/`1`, `sec10`/`1`）
 - [x] **V-08** [High / PR #13] `[Timetable]` パネルセクションのパースおよび描画
-- [ ] **V-09** [High / PR #17] 粘着・空転再粘着・ジャーク制限・定速制御（`ConstantSpeedControl`）・抑速（`HoldingBrake`）・非対称応答遅延（`DelayUp`/`DelayDown`）
+- [x] **V-09** [High / PR #17] 粘着・空転再粘着・ジャーク制限・定速制御（`ConstantSpeedControl`）・抑速（`HoldingBrake`）・非対称応答遅延（`DelayUp`/`DelayDown`）
 - [x] **V-10** [Medium / PR #16] `brakePriority = false` 時の力行・ブレーキノッチ独立制御
 - [x] **V-11** [Medium / PR #16] `Brake/Current.csv` 存在時の `RegenerationLimit` 適用
-- [ ] **V-12** [Medium / PR #17] `Irregularity` 連動の運転台左右揺れ・振動・加減速ピッチ
+- [x] **V-12** [Medium / PR #17] `Irregularity` 連動の運転台左右揺れ・振動・加減速ピッチ
 - [x] **V-13** [Medium / PR #16] `Current.csv` の `#a/#b/#c` 対応およびブレーキ電流多列対応
 - [x] **V-14** [Medium / PR #13] `PanelDigitalGauge` の `Step` 離散化対応
 - [x] **V-15** [Low / PR #13] `[This]` と負レイヤ要素の描画順序適正化
