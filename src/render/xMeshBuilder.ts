@@ -51,15 +51,19 @@ interface MaterialBucket {
   hasVertexAlpha: boolean;
 }
 
-function buildGeometryFromDirectXMesh(
+interface CollectedMeshBuckets {
+  buckets: Map<number, MaterialBucket>;
+  sortedMatIndices: number[];
+  triangleCount: number;
+  hasNormals: boolean;
+  hasUvs: boolean;
+  hasColors: boolean;
+}
+
+function collectMeshBuckets(
   mesh: DirectXMesh,
   convertLeftHanded: boolean,
-): {
-  geometry: THREE.BufferGeometry;
-  triangleCount: number;
-  materialSlots: number[];
-  slotHasVertexAlpha: Map<number, boolean>;
-} {
+): CollectedMeshBuckets {
   const zSign = convertLeftHanded ? -1 : 1;
   const hasNormals = Boolean(mesh.normals && mesh.normals.length >= 3);
   const hasUvs = Boolean(mesh.textureCoords && mesh.textureCoords.length > 0);
@@ -147,30 +151,41 @@ function buildGeometryFromDirectXMesh(
     }
   }
 
+  const sortedMatIndices = Array.from(buckets.keys()).sort((a, b) => a - b);
+  return {
+    buckets,
+    sortedMatIndices,
+    triangleCount,
+    hasNormals,
+    hasUvs,
+    hasColors: Boolean(colorByVert),
+  };
+}
+
+function buildGeometryFromBucketSubset(
+  collected: CollectedMeshBuckets,
+  slotIndices: readonly number[],
+): THREE.BufferGeometry {
   const allPositions: number[] = [];
   const allNormals: number[] = [];
   const allUvs: number[] = [];
   const allColors: number[] = [];
-  const materialSlots: number[] = [];
-
   const geometry = new THREE.BufferGeometry();
-  const sortedMatIndices = Array.from(buckets.keys()).sort((a, b) => a - b);
 
-  for (const matIdx of sortedMatIndices) {
-    const b = buckets.get(matIdx)!;
+  for (let groupIndex = 0; groupIndex < slotIndices.length; groupIndex++) {
+    const matIdx = slotIndices[groupIndex]!;
+    const b = collected.buckets.get(matIdx)!;
     const startVertex = allPositions.length / 3;
     const countVertices = b.positions.length / 3;
-    const groupIndex = materialSlots.length;
-    materialSlots.push(matIdx);
 
     for (let i = 0; i < b.positions.length; i++) allPositions.push(b.positions[i]!);
-    if (hasNormals) {
+    if (collected.hasNormals) {
       for (let i = 0; i < b.normals.length; i++) allNormals.push(b.normals[i]!);
     }
-    if (hasUvs) {
+    if (collected.hasUvs) {
       for (let i = 0; i < b.uvs.length; i++) allUvs.push(b.uvs[i]!);
     }
-    if (colorByVert) {
+    if (collected.hasColors) {
       for (let i = 0; i < b.colors.length; i++) allColors.push(b.colors[i]!);
     }
 
@@ -178,24 +193,19 @@ function buildGeometryFromDirectXMesh(
   }
 
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(allPositions, 3));
-  if (hasNormals && allNormals.length === allPositions.length) {
+  if (collected.hasNormals && allNormals.length === allPositions.length) {
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(allNormals, 3));
   } else {
     geometry.computeVertexNormals();
   }
-  if (hasUvs && allUvs.length === (allPositions.length / 3) * 2) {
+  if (collected.hasUvs && allUvs.length === (allPositions.length / 3) * 2) {
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(allUvs, 2));
   }
-  if (colorByVert && allColors.length === (allPositions.length / 3) * 4) {
+  if (collected.hasColors && allColors.length === (allPositions.length / 3) * 4) {
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(allColors, 4));
   }
   geometry.computeBoundingSphere();
-
-  const slotHasVertexAlpha = new Map<number, boolean>();
-  for (const slot of materialSlots) {
-    slotHasVertexAlpha.set(slot, buckets.get(slot)?.hasVertexAlpha ?? false);
-  }
-  return { geometry, triangleCount, materialSlots, slotHasVertexAlpha };
+  return geometry;
 }
 
 function buildMaterialDedupKey(
@@ -316,21 +326,20 @@ export async function buildThreeGroupFromDirectX(
     loadedTexturePaths,
   };
 
-  async function buildMeshNode(mesh: DirectXMesh): Promise<THREE.Mesh> {
-    const { geometry, triangleCount, materialSlots, slotHasVertexAlpha } = buildGeometryFromDirectXMesh(
-      mesh,
-      convertLeftHanded,
-    );
-    geometries.push(geometry);
+  async function buildMeshNodes(mesh: DirectXMesh): Promise<THREE.Mesh[]> {
+    const collected = collectMeshBuckets(mesh, convertLeftHanded);
+    const hasVertexColors = collected.hasColors;
 
-    const hasVertexColors = Boolean(mesh.vertexColors && mesh.vertexColors.length > 0);
-    const threeMats: THREE.Material[] = [];
-    let anyBlend = false;
-    let anyCutout = false;
+    const opaqueSlots: number[] = [];
+    const opaqueMats: THREE.Material[] = [];
+    let opaqueHasCutout = false;
 
-    for (const slot of materialSlots) {
+    const blendSlots: number[] = [];
+    const blendMats: THREE.Material[] = [];
+
+    for (const slot of collected.sortedMatIndices) {
       const dxMat = mesh.materials[slot];
-      const bucketVertexAlpha = slotHasVertexAlpha.get(slot) ?? false;
+      const bucketVertexAlpha = collected.buckets.get(slot)?.hasVertexAlpha ?? false;
       const threeMat = await createOrReuseThreeMaterial(
         dxMat,
         hasVertexColors,
@@ -341,23 +350,57 @@ export async function buildThreeGroupFromDirectX(
         matCache,
         uniqueMaterials,
       );
-      if (threeMat.transparent) anyBlend = true;
-      else if (threeMat.alphaTest > 0) anyCutout = true;
-      threeMats.push(threeMat);
+      if (threeMat.transparent) {
+        blendSlots.push(slot);
+        blendMats.push(threeMat);
+      } else {
+        if (threeMat.alphaTest > 0) opaqueHasCutout = true;
+        opaqueSlots.push(slot);
+        opaqueMats.push(threeMat);
+      }
     }
 
-    const materialArg = threeMats.length === 1 ? threeMats[0]! : threeMats;
-    const threeMesh = new THREE.Mesh(geometry, materialArg);
-    threeMesh.name = mesh.name || `Mesh_${counters.meshCount}`;
-    // R-06: Draw opaque -> cutout -> semi-transparent
-    threeMesh.renderOrder = anyBlend ? 2 : anyCutout ? 1 : 0;
+    const baseName = mesh.name || `Mesh_${counters.meshCount}`;
+    const created: THREE.Mesh[] = [];
 
-    counters.meshCount += 1;
+    // R2-L08: Split opaque/cutout and translucent sub-groups into separate child meshes when both exist
+    if (opaqueSlots.length > 0 && blendSlots.length > 0) {
+      const opaqueGeom = buildGeometryFromBucketSubset(collected, opaqueSlots);
+      geometries.push(opaqueGeom);
+      const opaqueMesh = new THREE.Mesh(
+        opaqueGeom,
+        opaqueMats.length === 1 ? opaqueMats[0]! : opaqueMats,
+      );
+      opaqueMesh.name = `${baseName}_opaque`;
+      opaqueMesh.renderOrder = opaqueHasCutout ? 1 : 0;
+      created.push(opaqueMesh);
+
+      const blendGeom = buildGeometryFromBucketSubset(collected, blendSlots);
+      geometries.push(blendGeom);
+      const blendMesh = new THREE.Mesh(
+        blendGeom,
+        blendMats.length === 1 ? blendMats[0]! : blendMats,
+      );
+      blendMesh.name = `${baseName}_translucent`;
+      blendMesh.renderOrder = 2;
+      created.push(blendMesh);
+    } else {
+      const allSlots = opaqueSlots.length > 0 ? opaqueSlots : blendSlots;
+      const allMats = opaqueSlots.length > 0 ? opaqueMats : blendMats;
+      const geom = buildGeometryFromBucketSubset(collected, allSlots);
+      geometries.push(geom);
+      const singleMesh = new THREE.Mesh(geom, allMats.length === 1 ? allMats[0]! : allMats);
+      singleMesh.name = baseName;
+      singleMesh.renderOrder = blendSlots.length > 0 ? 2 : opaqueHasCutout ? 1 : 0;
+      created.push(singleMesh);
+    }
+
+    counters.meshCount += created.length;
     counters.vertexCount += mesh.vertices.length / 3;
-    counters.triangleCount += triangleCount;
-    counters.materialCount += threeMats.length;
+    counters.triangleCount += collected.triangleCount;
+    counters.materialCount += opaqueMats.length + blendMats.length;
 
-    return threeMesh;
+    return created;
   }
 
   async function buildFrameNode(frame: DirectXFrame): Promise<THREE.Group> {
@@ -372,7 +415,9 @@ export async function buildThreeGroupFromDirectX(
     }
 
     for (const mesh of frame.meshes) {
-      group.add(await buildMeshNode(mesh));
+      for (const node of await buildMeshNodes(mesh)) {
+        group.add(node);
+      }
     }
     for (const child of frame.children) {
       group.add(await buildFrameNode(child));
@@ -404,7 +449,9 @@ export async function buildThreeGroupFromDirectX(
   }
 
   for (const mesh of ir.meshes) {
-    root.add(await buildMeshNode(mesh));
+    for (const node of await buildMeshNodes(mesh)) {
+      root.add(node);
+    }
   }
   for (const frame of ir.frames) {
     root.add(await buildFrameNode(frame));

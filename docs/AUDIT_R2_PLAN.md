@@ -110,6 +110,6 @@ Total tracked items: **97** (Critical: 0, High: 13, Medium: 42, Low: 42).
 - [x] `R2-L41` `src/audio/trainAudioEngine.ts`: Reset `lastAirSpringTimeSec` in `setVehicle()`.
 
 ## Phase 6 (PR #31, Optional) — Feature Extensions & Design Trade-offs (L:3)
-- [ ] `R2-L08` `src/render/xMeshBuilder.ts`: Split opaque and translucent sub-groups into separate child meshes.
-- [ ] `R2-L13` `src/render/routeViewer.ts`: Optional train headlight (`SpotLight`) for dark/tunnel routes.
-- [ ] `R2-L42` `src/render/routeTransform.ts`: Optional linear `u` extrapolation for `PutBetween` overhangs when `flag === 0`.
+- [x] `R2-L08` `src/render/xMeshBuilder.ts`: Split opaque and translucent sub-groups into separate child meshes.
+- [x] `R2-L13` `src/render/routeViewer.ts`: Optional train headlight (`SpotLight`) for dark/tunnel routes.
+- [x] `R2-L42` `src/render/routeTransform.ts`: Optional linear `u` extrapolation for `PutBetween` overhangs when `flag === 0`.
