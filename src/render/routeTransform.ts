@@ -157,6 +157,8 @@ export interface PutBetweenParams {
   endRelY: number;
   /** 0 = deform X and shear Y between tracks; 1 = X only */
   flag: number;
+  /** Optional (`R2-L42`): extrapolate `u = vx / startRelX` linearly outside `[0, 1]` for overhangs when `flag === 0` (default: false). */
+  extrapolateOverhangY?: boolean;
 }
 
 /**
@@ -184,7 +186,8 @@ export function deformPutBetweenVertex(
 
   let newY = vy;
   if (params.flag === 0) {
-    const u = Math.max(0, Math.min(1, vx / params.startRelX));
+    const rawU = vx / params.startRelX;
+    const u = params.extrapolateOverhangY ? rawU : Math.max(0, Math.min(1, rawU));
     const targetRelY = params.startRelY + (params.endRelY - params.startRelY) * t;
     newY = vy + u * targetRelY;
   }
@@ -255,9 +258,9 @@ export function deformPutBetweenGeometry(
       let d = 0;
       if (params.flag === 0) {
         const rawU = vx / params.startRelX;
-        const u = Math.max(0, Math.min(1, rawU));
+        const u = params.extrapolateOverhangY ? rawU : Math.max(0, Math.min(1, rawU));
         const targetRelY = params.startRelY + (params.endRelY - params.startRelY) * t;
-        if (rawU > 0 && rawU < 1) {
+        if (params.extrapolateOverhangY || (rawU > 0 && rawU < 1)) {
           c = targetRelY / params.startRelX;
         }
         if (inT) {

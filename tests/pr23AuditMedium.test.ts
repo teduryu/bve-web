@@ -153,12 +153,12 @@ describe('PR #23: Medium audit hardening (M-01..M-42)', () => {
     };
 
     const built = await buildThreeGroupFromDirectX(scene);
-    expect(built.group.children).toHaveLength(1);
-    const mats = (built.group.children[0] as unknown as { material: Array<{ transparent: boolean }> }).material;
-    expect(Array.isArray(mats)).toBe(true);
-    expect(mats).toHaveLength(2);
-    expect(mats[0]!.transparent).toBe(false);
-    expect(mats[1]!.transparent).toBe(true);
+    // R2-L08: Mixed opaque + vertex-alpha translucent sub-groups split into two child meshes
+    expect(built.group.children).toHaveLength(2);
+    const opaqueMat = (built.group.children[0] as unknown as { material: { transparent: boolean } }).material;
+    const blendMat = (built.group.children[1] as unknown as { material: { transparent: boolean } }).material;
+    expect(opaqueMat.transparent).toBe(false);
+    expect(blendMat.transparent).toBe(true);
 
     // PutBetween preserves negative ratioX mirroring and clamps u on flag === 0
     const [mx] = deformPutBetweenVertex(1, 0, -10, {

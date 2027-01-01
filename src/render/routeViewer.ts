@@ -105,6 +105,9 @@ export class RouteViewer3D {
   private readonly resizeObserver: ResizeObserver;
   private readonly ambientLight: THREE.AmbientLight;
   private readonly dirLight: THREE.DirectionalLight;
+  private readonly headlight: THREE.SpotLight;
+  private readonly headlightTarget = new THREE.Object3D();
+  private headlightEnabled = false;
   private readonly backgroundGroup = new THREE.Group();
   private readonly worldGroup = new THREE.Group();
   private readonly trackLinesGroup = new THREE.Group();
@@ -207,6 +210,13 @@ export class RouteViewer3D {
     this.dirLight = new THREE.DirectionalLight(0xfffdf5, 1.15);
     this.dirLight.position.set(40, 80, 30);
     this.scene.add(this.dirLight);
+
+    // R2-L13: Optional train headlight SpotLight for dark/tunnel routes (off by default)
+    this.headlight = new THREE.SpotLight(0xfff6e0, 2.8, 140, Math.PI / 5.5, 0.45, 1.3);
+    this.headlight.visible = false;
+    this.headlight.target = this.headlightTarget;
+    this.scene.add(this.headlight);
+    this.scene.add(this.headlightTarget);
 
     this.worldGroup.add(this.trackLinesGroup);
     this.worldGroup.add(this.structuresGroup);
@@ -362,6 +372,15 @@ export class RouteViewer3D {
     this.audio.playHorn(kind);
     const hornType = kind === 'primary' ? 0 : kind === 'secondary' ? 1 : 2;
     this.safetyPlugin.hornBlow(hornType);
+  }
+
+  setHeadlightEnabled(enabled: boolean): void {
+    this.headlightEnabled = enabled;
+    this.headlight.visible = enabled;
+  }
+
+  isHeadlightEnabled(): boolean {
+    return this.headlightEnabled;
   }
 
   setCabPanelVisible(visible: boolean): void {
@@ -1002,6 +1021,13 @@ export class RouteViewer3D {
     ).applyMatrix4(baseMat);
     this.camera.position.copy(eyeLocal);
     this.backgroundGroup.position.copy(eyeLocal);
+    if (this.headlightEnabled) {
+      const lampPos = new THREE.Vector3(0, 1.6, -0.5).applyMatrix4(baseMat);
+      const lampTarget = new THREE.Vector3(0, 0.8, -50).applyMatrix4(baseMat);
+      this.headlight.position.copy(lampPos);
+      this.headlightTarget.position.copy(lampTarget);
+      this.headlightTarget.updateMatrixWorld();
+    }
 
     const lookQuat = new THREE.Quaternion().setFromRotationMatrix(baseMat);
     const offsetQuat = new THREE.Quaternion().setFromEuler(
