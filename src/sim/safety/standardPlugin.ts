@@ -1,4 +1,8 @@
 import {
+  GenericSafetyPanelMapper,
+  type SafetyPanelMapper,
+} from './panelMappers.ts';
+import {
   ATS_CONSTANTSPEED_CONTINUE,
   ATS_SOUND_CONTINUE,
   ATS_SOUND_PLAY,
@@ -16,7 +20,7 @@ import {
 } from './types.ts';
 
 /**
- * Standard BVE / Tokyu CS-ATC aspect-to-speed-limit fallback table (km/h).
+ * Standard BVE / CS-ATC aspect-to-speed-limit fallback table (km/h).
  * Used when the route's `Signal.SpeedLimit` does not define a limit for an aspect index.
  */
 const DEFAULT_ASPECT_SPEED_KMH: Readonly<Record<number, number | null>> = {
@@ -26,7 +30,7 @@ const DEFAULT_ASPECT_SPEED_KMH: Readonly<Record<number, number | null>> = {
   3: 65, // YG
   4: null, // G (Clear)
   5: null,
-  // Tokyu CS-ATC / ATC-P aspect codes (10..22)
+  // CS-ATC / ATC-P aspect codes (10..22)
   10: 0,
   11: 15,
   12: 25,
@@ -41,25 +45,6 @@ const DEFAULT_ASPECT_SPEED_KMH: Readonly<Record<number, number | null>> = {
   21: 110,
   22: 120,
 };
-
-/**
- * Maps an ATC speed limit (km/h) to Tokyu 9000 / standard CS-ATC cab panel lamp index (`ats101..ats113`).
- */
-function atcLimitToLampIndex(limitKmh: number | null): number {
-  if (limitKmh === null) return 113; // 110 km/h (clear)
-  if (limitKmh <= 0) return 101;
-  if (limitKmh <= 15) return 102;
-  if (limitKmh <= 25) return 104;
-  if (limitKmh <= 35) return 105;
-  if (limitKmh <= 45) return 106;
-  if (limitKmh <= 55) return 107;
-  if (limitKmh <= 65) return 108;
-  if (limitKmh <= 75) return 109;
-  if (limitKmh <= 85) return 110;
-  if (limitKmh <= 95) return 111;
-  if (limitKmh <= 105) return 112;
-  return 113;
-}
 
 export function resolveAspectSpeedLimit(
   aspect: number,
@@ -97,9 +82,10 @@ export function formatSignalAspectLabel(aspect: number, mode: SafetyMode, limitK
 
 /**
  * Clean-room TypeScript standard safety system plugin implementing `ISafetyPlugin` (`atsplugin.h`):
- * - **ATC** (CS-ATC / Tokyu ATC-P compatible): continuous speed supervision with automatic service/EB braking & ding
- * - **ATS-P**: real-time parabolic braking curve to next stop signal with automatic service brake & release
- * - **ATS-SN**: 5-second alarm bell on red approach beacon (`Space`/`Insert` to confirm, `Home` to reset EB)
+ * - **ATC**: continuous speed supervision + beacon speed restrictions + automatic service/EB braking & ding
+ * - **ATS-P**: real-time parabolic braking curve to next stop signal or ATS-P beacon + speed-limit beacons
+ * - **ATS-SN**: 5-second alarm bell on red approach beacon (`Space`/`Insert` confirm, `Home` reset with stop + brake interlock)
+ * - **Decoupled Panel Mapping (A-17)**: uses pluggable `SafetyPanelMapper` (`GenericSafetyPanelMapper` by default)
  */
 export class StandardSafetyPlugin implements ISafetyPlugin {
   private spec: AtsVehicleSpec = {
@@ -110,6 +96,7 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
     cars: 8,
   };
 
+  private panelMapper: SafetyPanelMapper;
   private mode: SafetyMode = 'ATS-P';
   private routeSignalSpeedLimits: ReadonlyMap<number, number> | undefined;
 
@@ -124,6 +111,10 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
   private distanceToStopSignalM: number | null = null;
   private stationInRange = false;
 
+  // Last known train motion for interlocks & beacon pattern tracking
+  private lastAbsSpeedKmh = 0;
+  private lastLocationM = 0;
+
   // ATS-SN state
   private snAlarmActive = false;
   private snAlarmTimerSec = 0;
@@ -133,15 +124,31 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
   // ATC state
   private atcDingPending = false;
   private atcBrakeActive = false;
+  private atcBeaconLimitKmh: number | null = null;
 
   // ATS-P state
   private atspPatternSpeedKmh: number | null = null;
   private atspBrakeActive = false;
+  private atspBeaconStopTargetM: number | null = null;
+  private atspBeaconLimitKmh: number | null = null;
+  private atspImmediateStop = false;
 
   // Timing & HUD
   private lastTimeMs: number | null = null;
   private lastIntervention: SafetyIntervention = 'none';
   private lastEffectiveLimitKmh: number | null = null;
+
+  constructor(panelMapper?: SafetyPanelMapper) {
+    this.panelMapper = panelMapper ?? new GenericSafetyPanelMapper();
+  }
+
+  setPanelMapper(mapper: SafetyPanelMapper): void {
+    this.panelMapper = mapper;
+  }
+
+  getPanelMapper(): SafetyPanelMapper {
+    return this.panelMapper;
+  }
 
   load(spec: AtsVehicleSpec): void {
     this.setVehicleSpec(spec);
@@ -154,14 +161,20 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
   initialize(brake: number): void {
     this.driverBrake = brake;
     this.driverPower = 0;
+    this.lastAbsSpeedKmh = 0;
+    this.lastLocationM = 0;
     this.snAlarmActive = false;
     this.snAlarmTimerSec = 0;
     this.snEbLatched = false;
     this.snChimePending = false;
     this.atcDingPending = false;
     this.atcBrakeActive = false;
+    this.atcBeaconLimitKmh = null;
     this.atspPatternSpeedKmh = null;
     this.atspBrakeActive = false;
+    this.atspBeaconStopTargetM = null;
+    this.atspBeaconLimitKmh = null;
+    this.atspImmediateStop = false;
     this.lastTimeMs = null;
     this.lastIntervention = 'none';
   }
@@ -173,8 +186,12 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
     this.snAlarmTimerSec = 0;
     this.snEbLatched = false;
     this.atcBrakeActive = false;
+    this.atcBeaconLimitKmh = null;
     this.atspBrakeActive = false;
     this.atspPatternSpeedKmh = null;
+    this.atspBeaconStopTargetM = null;
+    this.atspBeaconLimitKmh = null;
+    this.atspImmediateStop = false;
     this.lastIntervention = 'none';
   }
 
@@ -225,6 +242,10 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
       if (this.mode === 'ATC') {
         this.atcDingPending = true;
       }
+      if (this.mode === 'ATS-P' && signal > 0) {
+        this.atspBeaconStopTargetM = null;
+        this.atspImmediateStop = false;
+      }
       this.prevSignalAspect = this.signalAspect;
       this.signalAspect = signal;
     }
@@ -242,6 +263,39 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
         this.snEbLatched = true;
         this.snAlarmActive = false;
       }
+      return;
+    }
+
+    if (this.mode === 'ATS-P') {
+      // A-03: ATS-P pattern update beacon (type 3)
+      if (beacon.type === 3) {
+        if (beacon.signal === 0 && beacon.distance > 0) {
+          this.atspBeaconStopTargetM = this.lastLocationM + beacon.distance;
+        } else if (beacon.signal > 0) {
+          this.atspBeaconStopTargetM = null;
+          this.atspImmediateStop = false;
+        }
+      }
+      // Type 4: ATS-P immediate stop beacon
+      if (beacon.type === 4 && beacon.signal === 0) {
+        this.atspImmediateStop = true;
+      }
+      // Type 5: ATS-P speed limit beacon (optional > 0 sets limit km/h, 0 clears)
+      if (beacon.type === 5) {
+        this.atspBeaconLimitKmh = beacon.optional > 0 ? beacon.optional : null;
+      }
+      return;
+    }
+
+    if (this.mode === 'ATC') {
+      // A-03: ATC beacon speed restriction (type 3 / 5 / 10; optional > 0 sets limit km/h, 0 clears)
+      if (beacon.type === 3 || beacon.type === 5 || beacon.type === 10) {
+        const nextLim = beacon.optional > 0 ? beacon.optional : null;
+        if (nextLim !== this.atcBeaconLimitKmh) {
+          this.atcBeaconLimitKmh = nextLim;
+          this.atcDingPending = true;
+        }
+      }
     }
   }
 
@@ -254,11 +308,16 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
         this.snChimePending = true;
       }
     } else if (key === AtsKey.B1) {
-      // ATS復帰 (Reset) — allowed when stopped and brake applied
-      if (this.snEbLatched) {
+      // A-09: ATS復帰 (Reset) — strictly interlocked: train must be stopped AND brake >= atsNotch
+      const minResetBrake = Math.max(1, this.spec.atsNotch);
+      const canReset = this.lastAbsSpeedKmh <= 0.5 && this.driverBrake >= minResetBrake;
+      if (this.snEbLatched && canReset) {
         this.snEbLatched = false;
         this.snAlarmActive = false;
         this.snChimePending = true;
+      }
+      if (this.atspImmediateStop && canReset) {
+        this.atspImmediateStop = false;
       }
     }
   }
@@ -278,6 +337,8 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
     }
 
     const absSpeedKmh = Math.abs(state.speed);
+    this.lastAbsSpeedKmh = absSpeedKmh;
+    this.lastLocationM = state.location;
     const ebNotch = this.spec.brakeNotches + 1;
 
     const signalLimitKmh = resolveAspectSpeedLimit(this.signalAspect, this.routeSignalSpeedLimits);
@@ -287,6 +348,18 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
         effectiveLimitKmh === null
           ? this.routeSpeedLimitKmh
           : Math.min(effectiveLimitKmh, this.routeSpeedLimitKmh);
+    }
+    if (this.mode === 'ATC' && this.atcBeaconLimitKmh !== null) {
+      effectiveLimitKmh =
+        effectiveLimitKmh === null
+          ? this.atcBeaconLimitKmh
+          : Math.min(effectiveLimitKmh, this.atcBeaconLimitKmh);
+    }
+    if (this.mode === 'ATS-P' && this.atspBeaconLimitKmh !== null) {
+      effectiveLimitKmh =
+        effectiveLimitKmh === null
+          ? this.atspBeaconLimitKmh
+          : Math.min(effectiveLimitKmh, this.atspBeaconLimitKmh);
     }
     this.lastEffectiveLimitKmh = effectiveLimitKmh;
 
@@ -326,9 +399,14 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
       }
       sound[0] = ATS_SOUND_STOP;
     } else if (this.mode === 'ATS-P') {
-      // Compute parabolic braking curve to next stop signal if within 600 m
-      if (this.distanceToStopSignalM !== null && this.distanceToStopSignalM <= 600) {
-        const dEff = Math.max(0, this.distanceToStopSignalM - 15);
+      // Combine route-known stop distance and ATS-P beacon stop target distance
+      let stopDistM = this.distanceToStopSignalM;
+      if (this.atspBeaconStopTargetM !== null) {
+        const beaconRem = Math.max(0, this.atspBeaconStopTargetM - state.location);
+        stopDistM = stopDistM !== null ? Math.min(stopDistM, beaconRem) : beaconRem;
+      }
+      if (stopDistM !== null && stopDistM <= 600) {
+        const dEff = Math.max(0, stopDistM - 15);
         const patternMs = Math.sqrt(2 * 0.72 * dEff);
         this.atspPatternSpeedKmh = Math.min(130, patternMs * 3.6);
       }
@@ -339,7 +417,12 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
             : this.atspPatternSpeedKmh
           : effectiveLimitKmh;
 
-      if (pLimit !== null && absSpeedKmh > pLimit + 1.0) {
+      if (this.atspImmediateStop) {
+        outBrake = ebNotch;
+        outPower = 0;
+        intervention = 'emergency';
+        this.atspBrakeActive = true;
+      } else if (pLimit !== null && absSpeedKmh > pLimit + 1.0) {
         outBrake = Math.max(this.driverBrake, this.spec.brakeNotches);
         outPower = 0;
         intervention = 'service';
@@ -385,30 +468,17 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
 
     this.lastIntervention = intervention;
 
-    // Populate standard BVE / Tokyu 9000 `ats*` panel indices (0..255)
-    panel.fill(0);
-    // ats51: Brake command needle (0 = release, 1..7 = service notches, 8..10 = EB)
-    panel[51] = outBrake >= ebNotch ? Math.max(8, ebNotch) : outBrake;
-    // ATS lamps
-    panel[11] = this.mode !== 'ATC' ? 1 : 0;
-    panel[12] = this.mode !== 'ATC' && intervention !== 'none' ? 1 : 0;
-    // CS-ATC lamps
-    panel[19] = this.mode === 'ATC' ? 1 : 0;
-    panel[21] = this.mode === 'ATC' ? 1 : 0;
-    panel[22] = this.mode === 'ATC' && intervention === 'emergency' ? 1 : 0;
-    panel[23] = this.mode === 'ATC' && intervention === 'service' ? 1 : 0;
-    // Stopped / station stop lamps
-    panel[251] = absSpeedKmh < 0.5 ? 1 : 0;
-    panel[254] = this.stationInRange && absSpeedKmh < 0.5 ? 1 : 0;
-    // ATC speed aspect lamp (ats101..ats113)
-    if (this.mode === 'ATC') {
-      const lampIdx = atcLimitToLampIndex(effectiveLimitKmh);
-      panel[lampIdx] = 1;
-    }
-    // Master controller key & reverser switch
-    panel[92] = 1;
-    panel[72] = this.mode === 'ATC' ? 1 : 0;
-    panel[81] = this.driverReverser + 1;
+    // A-17: Delegate panel writing to configured SafetyPanelMapper
+    this.panelMapper.writePanel(panel, {
+      mode: this.mode,
+      intervention,
+      effectiveLimitKmh,
+      outBrake,
+      ebNotch,
+      driverReverser: this.driverReverser,
+      absSpeedKmh,
+      stationInRange: this.stationInRange,
+    });
 
     return {
       brake: outBrake,
@@ -424,7 +494,10 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
     if (this.lastIntervention === 'alarm') {
       statusText = `ATS警報 (${this.snAlarmTimerSec.toFixed(1)}s) — Spaceで確認`;
     } else if (this.lastIntervention === 'emergency') {
-      statusText = this.mode === 'ATS-SN' ? 'ATS非常動作 — Homeで復帰' : 'ATC非常動作';
+      statusText =
+        this.mode === 'ATS-SN'
+          ? 'ATS非常動作 — 停車・ブレーキ位置でHome復帰'
+          : 'ATC/ATS-P非常動作';
     } else if (this.lastIntervention === 'service') {
       statusText = this.mode === 'ATC' ? 'ATC常用動作' : 'ATS-Pブレーキ動作';
     } else if (this.prevSignalAspect !== this.signalAspect) {

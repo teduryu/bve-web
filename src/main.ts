@@ -13,7 +13,7 @@ import {
   type RouteControlMode,
   type RouteHudState,
 } from './render/index.ts';
-import { AtsKey, type SafetyMode } from './sim/index.ts';
+import { AtsKey, mapGamepadToNotches, mapKeyboardEventToBveAction, type SafetyMode } from './sim/index.ts';
 import { loadBuiltInDemoVfs } from './ui/demoLoader.ts';
 import { MemoryVfs, resolveRelativePath, type VirtualFileSystem } from './vfs/index.ts';
 
@@ -91,7 +91,6 @@ let activeTab: 'route' | 'audit' = 'route';
 let controlMode: RouteControlMode = 'drive';
 let isAuditing = false;
 let isScrubbing = false;
-let lastAtsAlarmActive = false;
 
 const TIER_LABELS: Record<ReadinessTier, string> = {
   ready_for_ms1: 'MS1 着手可能（テキスト .x / DLL 依存なし）',
@@ -182,7 +181,6 @@ function updateRouteHud(hud: RouteHudState): void {
 
   // MS4 Safety HUD badge & mode selector sync
   const sf = hud.safety;
-  lastAtsAlarmActive = sf.alarmActive;
   const wsLabels = { disconnected: 'DLL(WS): OFF', connecting: 'DLL(WS): 接続中…', connected: 'DLL(WS): ON', error: 'DLL(WS): 未検出' };
   btnWsBridge.textContent = wsLabels[hud.wsBridgeStatus];
   btnWsBridge.classList.toggle('primary', hud.wsBridgeStatus === 'connected');
@@ -687,94 +685,140 @@ window.addEventListener('pointerdown', () => {
   routeViewer?.audioEngine.unlock();
 }, { passive: true });
 
-// BVE standard keyboard controls (Z/A/S/Q/Space/Arrows/O)
+// A-10: BVE5-compliant keyboard controls (Space=AtsKey.S, 2-0=D..L, F1-F4, keyUp forwarding) & Gamepad
 window.addEventListener('keydown', (e) => {
   if (!routeViewer || activeTab !== 'route' || controlMode !== 'drive') return;
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
-  const key = e.key.toLowerCase();
-  if (key === 'z') {
-    e.preventDefault();
-    routeViewer.audioEngine.unlock();
-    routeViewer.trainPhysics.stepMasterController(1);
-    routeViewer.notifyPhysicsChanged();
-  } else if (key === 'a') {
-    e.preventDefault();
-    routeViewer.audioEngine.unlock();
-    routeViewer.trainPhysics.stepMasterController(-1);
-    routeViewer.notifyPhysicsChanged();
-  } else if (key === 's') {
-    e.preventDefault();
-    routeViewer.trainPhysics.setPowerNotch(0);
-    routeViewer.trainPhysics.setBrakeNotch(0);
-    routeViewer.notifyPhysicsChanged();
-  } else if (key === 'q' || key === ',') {
-    e.preventDefault();
-    routeViewer.audioEngine.unlock();
-    const curB = routeViewer.trainPhysics.getTelemetry().brakeNotch;
-    if (curB > 0) routeViewer.trainPhysics.setBrakeNotch(curB - 1);
-    routeViewer.notifyPhysicsChanged();
-  } else if (key === '.') {
-    e.preventDefault();
-    routeViewer.audioEngine.unlock();
-    const curB = routeViewer.trainPhysics.getTelemetry().brakeNotch;
-    routeViewer.trainPhysics.setBrakeNotch(curB + 1);
-    routeViewer.notifyPhysicsChanged();
-  } else if (e.code === 'Space') {
-    e.preventDefault();
-    routeViewer.audioEngine.unlock();
-    if (lastAtsAlarmActive) {
-      routeViewer.pressAtsKey(AtsKey.S);
-    } else {
+  const action = mapKeyboardEventToBveAction(e);
+  if (!action) return;
+  e.preventDefault();
+
+  switch (action.kind) {
+    case 'master_step':
+      routeViewer.audioEngine.unlock();
+      routeViewer.trainPhysics.stepMasterController(action.delta);
+      routeViewer.notifyPhysicsChanged();
+      break;
+    case 'neutral':
+      routeViewer.trainPhysics.setPowerNotch(0);
+      routeViewer.trainPhysics.setBrakeNotch(0);
+      routeViewer.notifyPhysicsChanged();
+      break;
+    case 'brake_step': {
+      routeViewer.audioEngine.unlock();
+      const curB = routeViewer.trainPhysics.getTelemetry().brakeNotch;
+      routeViewer.trainPhysics.setBrakeNotch(Math.max(0, curB + action.delta));
+      routeViewer.notifyPhysicsChanged();
+      break;
+    }
+    case 'emergency_brake':
+      routeViewer.audioEngine.unlock();
       routeViewer.trainPhysics.applyEmergencyBrake();
       routeViewer.notifyPhysicsChanged();
+      break;
+    case 'reverser_step': {
+      const cur = routeViewer.trainPhysics.getTelemetry().reverser;
+      const next = Math.max(-1, Math.min(1, cur + action.delta)) as -1 | 0 | 1;
+      routeViewer.trainPhysics.setReverser(next);
+      routeViewer.notifyPhysicsChanged();
+      break;
     }
-  } else if (key === '/' || key === '1') {
-    e.preventDefault();
-    routeViewer.audioEngine.unlock();
-    routeViewer.trainPhysics.applyEmergencyBrake();
-    routeViewer.notifyPhysicsChanged();
-  } else if (e.key === 'Insert') {
-    e.preventDefault();
-    routeViewer.audioEngine.unlock();
-    routeViewer.pressAtsKey(AtsKey.A1);
-  } else if (e.key === 'Delete') {
-    e.preventDefault();
-    routeViewer.pressAtsKey(AtsKey.A2);
-  } else if (e.key === 'Home') {
-    e.preventDefault();
-    routeViewer.audioEngine.unlock();
-    routeViewer.pressAtsKey(AtsKey.B1);
-  } else if (e.key === 'End') {
-    e.preventDefault();
-    routeViewer.pressAtsKey(AtsKey.B2);
-  } else if (e.key === 'PageUp') {
-    e.preventDefault();
-    routeViewer.pressAtsKey(AtsKey.C1);
-  } else if (e.key === 'PageDown') {
-    e.preventDefault();
-    routeViewer.pressAtsKey(AtsKey.C2);
-  } else if (e.key === 'ArrowUp') {
-    e.preventDefault();
-    const cur = routeViewer.trainPhysics.getTelemetry().reverser;
-    routeViewer.trainPhysics.setReverser(cur < 1 ? ((cur + 1) as -1 | 0 | 1) : 1);
-    routeViewer.notifyPhysicsChanged();
-  } else if (e.key === 'ArrowDown') {
-    e.preventDefault();
-    const cur = routeViewer.trainPhysics.getTelemetry().reverser;
-    routeViewer.trainPhysics.setReverser(cur > -1 ? ((cur - 1) as -1 | 0 | 1) : -1);
-    routeViewer.notifyPhysicsChanged();
-  } else if (key === 'o') {
-    e.preventDefault();
-    routeViewer.audioEngine.unlock();
-    routeViewer.trainPhysics.toggleDoors();
-    routeViewer.notifyPhysicsChanged();
-  } else if (e.key === 'Enter' || key === 'h') {
-    e.preventDefault();
-    routeViewer.audioEngine.playHorn(key === 'h' ? 'secondary' : 'primary');
+    case 'toggle_doors':
+      routeViewer.audioEngine.unlock();
+      routeViewer.trainPhysics.toggleDoors();
+      routeViewer.notifyPhysicsChanged();
+      break;
+    case 'horn':
+      routeViewer.audioEngine.unlock();
+      routeViewer.audioEngine.playHorn(action.hornType);
+      break;
+    case 'ats_key':
+      routeViewer.audioEngine.unlock();
+      routeViewer.pressAtsKey(action.key);
+      break;
+    case 'toggle_timetable':
+      chkTimetable.checked = !chkTimetable.checked;
+      chkTimetable.dispatchEvent(new Event('change'));
+      break;
+    case 'toggle_cab_panel':
+      chkCabPanel.checked = !chkCabPanel.checked;
+      chkCabPanel.dispatchEvent(new Event('change'));
+      break;
+    case 'toggle_const_speed':
+      routeViewer.trainPhysics.toggleConstantSpeed();
+      routeViewer.notifyPhysicsChanged();
+      break;
+    case 'toggle_holding_brake':
+      routeViewer.trainPhysics.toggleHoldingBrake();
+      routeViewer.notifyPhysicsChanged();
+      break;
   }
 });
+
+window.addEventListener('keyup', (e) => {
+  if (!routeViewer || activeTab !== 'route' || controlMode !== 'drive') return;
+  const action = mapKeyboardEventToBveAction(e);
+  if (action?.kind === 'ats_key') {
+    routeViewer.releaseAtsKey(action.key);
+  }
+});
+
+// Gamepad / USB master controller polling loop
+let prevGpPower = -1;
+let prevGpBrake = -1;
+let prevGpConfirm = false;
+let prevGpReset = false;
+let prevGpHorn = false;
+let prevGpDoor = false;
+function pollGamepad(): void {
+  if (routeViewer && activeTab === 'route' && controlMode === 'drive' && typeof navigator !== 'undefined' && navigator.getGamepads) {
+    const pads = navigator.getGamepads();
+    const gp = pads ? Array.from(pads).find((p) => p && p.connected) : null;
+    if (gp) {
+      const params = routeViewer.trainPhysics.params;
+      const mapped = mapGamepadToNotches(gp.axes, gp.buttons, {
+        powerNotches: params.powerNotchCount,
+        brakeNotches: params.brakeNotchCount,
+      });
+      if (mapped.powerNotch !== prevGpPower || mapped.brakeNotch !== prevGpBrake) {
+        if (mapped.brakeNotch > 0) {
+          routeViewer.trainPhysics.setBrakeNotch(mapped.brakeNotch);
+        } else {
+          routeViewer.trainPhysics.setBrakeNotch(0);
+          routeViewer.trainPhysics.setPowerNotch(mapped.powerNotch);
+        }
+        routeViewer.notifyPhysicsChanged();
+        prevGpPower = mapped.powerNotch;
+        prevGpBrake = mapped.brakeNotch;
+      }
+      if (mapped.atsConfirmPressed !== prevGpConfirm) {
+        if (mapped.atsConfirmPressed) routeViewer.pressAtsKey(AtsKey.S);
+        else routeViewer.releaseAtsKey(AtsKey.S);
+        prevGpConfirm = mapped.atsConfirmPressed;
+      }
+      if (mapped.atsResetPressed !== prevGpReset) {
+        if (mapped.atsResetPressed) routeViewer.pressAtsKey(AtsKey.B1);
+        else routeViewer.releaseAtsKey(AtsKey.B1);
+        prevGpReset = mapped.atsResetPressed;
+      }
+      if (mapped.hornPressed && !prevGpHorn) {
+        routeViewer.audioEngine.playHorn('primary');
+      }
+      prevGpHorn = mapped.hornPressed;
+      if (mapped.doorTogglePressed && !prevGpDoor) {
+        routeViewer.trainPhysics.toggleDoors();
+        routeViewer.notifyPhysicsChanged();
+      }
+      prevGpDoor = mapped.doorTogglePressed;
+    }
+  }
+  requestAnimationFrame(pollGamepad);
+}
+if (typeof requestAnimationFrame === 'function') {
+  requestAnimationFrame(pollGamepad);
+}
 
 btnDirPicker.addEventListener('click', async () => {
   const picker = (window as Window & { showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle> })

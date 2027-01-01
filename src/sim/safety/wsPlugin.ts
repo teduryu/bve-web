@@ -8,6 +8,7 @@ import {
   type AtsVehicleState,
   type ISafetyPlugin,
   type SafetyHudSnapshot,
+  type SafetyIntervention,
 } from './types.ts';
 
 export type WsBridgeStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -17,24 +18,47 @@ interface WsElapseResponse {
   handles: AtsHandles;
   panel?: number[];
   sound?: number[];
+  hud?: Partial<SafetyHudSnapshot>;
 }
+
+const IN_FLIGHT_RETRY_MS = 120;
+const STALE_BRIDGE_FALLBACK_MS = 1500;
 
 /**
  * Opt-in `ISafetyPlugin` WebSocket bridge for running native Windows `atsplugin.h` `.dll`
  * safety plugins locally (`ws://127.0.0.1:49200`) from the static browser runtime.
  *
- * Gracefully delegates to the built-in `fallback` (`StandardSafetyPlugin`) whenever
- * disconnected, connecting, or if the local bridge is unavailable.
+ * A-04 fixes:
+ * - Never releases brakes (`brake: 0`) on initial connect before the first `elapse_result`.
+ * - Replays full vehicle/handle/signal/door state on reconnect (`onopen`).
+ * - Syncs HUD intervention/status from bridge `handles` / optional `hud` payload.
+ * - Prevents WebSocket send-queue lag via in-flight throttling and stale-bridge fallback.
  */
 export class WsSafetyPlugin implements ISafetyPlugin {
   private readonly fallback: ISafetyPlugin;
   private ws: WebSocket | null = null;
   private url = 'ws://127.0.0.1:49200';
   private status: WsBridgeStatus = 'disconnected';
+
   private lastHandles: AtsHandles | null = null;
   private lastPanel: Int32Array | null = null;
   private pendingSound: Int32Array | null = null;
+  private lastRemoteHud: Partial<SafetyHudSnapshot> | null = null;
+
+  // Mirrored driver/route state for safe initial hold & reconnect replay
   private lastSpec: AtsVehicleSpec | null = null;
+  private lastInitBrake = 4;
+  private lastDriverPower = 0;
+  private lastDriverBrake = 4;
+  private lastDriverReverser = 1;
+  private lastSignal: number | null = null;
+  private lastDoorsOpen = false;
+
+  // Backpressure & lag tracking
+  private inFlightElapse = false;
+  private lastElapseSentAtMs = 0;
+  private lastResponseAtMs = 0;
+
   private onStatusChange: ((status: WsBridgeStatus) => void) | null = null;
 
   constructor(fallback: ISafetyPlugin, onStatusChange?: (status: WsBridgeStatus) => void) {
@@ -55,6 +79,21 @@ export class WsSafetyPlugin implements ISafetyPlugin {
     this.onStatusChange?.(next);
   }
 
+  private replayStateToBridge(): void {
+    if (this.lastSpec) {
+      this.sendJson({ type: 'load', spec: this.lastSpec });
+      this.sendJson({ type: 'setVehicleSpec', spec: this.lastSpec });
+    }
+    this.sendJson({ type: 'initialize', brake: this.lastInitBrake });
+    if (this.lastSignal !== null) {
+      this.sendJson({ type: 'setSignal', signal: this.lastSignal });
+    }
+    this.sendJson({ type: 'setReverser', pos: this.lastDriverReverser });
+    this.sendJson({ type: 'setBrake', notch: this.lastDriverBrake });
+    this.sendJson({ type: 'setPower', notch: this.lastDriverPower });
+    this.sendJson({ type: this.lastDoorsOpen ? 'doorOpen' : 'doorClose' });
+  }
+
   connect(url = this.url): void {
     this.disconnect();
     this.url = url;
@@ -67,16 +106,22 @@ export class WsSafetyPlugin implements ISafetyPlugin {
       const ws = new WebSocket(url);
       this.ws = ws;
       ws.onopen = () => {
+        this.inFlightElapse = false;
+        this.lastElapseSentAtMs = 0;
+        this.lastResponseAtMs = Date.now();
         this.setStatus('connected');
-        if (this.lastSpec) {
-          this.sendJson({ type: 'load', spec: this.lastSpec });
-        }
+        this.replayStateToBridge();
       };
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(String(ev.data)) as WsElapseResponse;
           if (msg.type === 'elapse_result' && msg.handles) {
+            this.inFlightElapse = false;
+            this.lastResponseAtMs = Date.now();
             this.lastHandles = msg.handles;
+            if (msg.hud) {
+              this.lastRemoteHud = msg.hud;
+            }
             if (Array.isArray(msg.panel)) {
               const p = new Int32Array(256);
               for (let i = 0; i < Math.min(256, msg.panel.length); i++) {
@@ -98,6 +143,7 @@ export class WsSafetyPlugin implements ISafetyPlugin {
         }
       };
       ws.onerror = () => {
+        this.inFlightElapse = false;
         this.setStatus('error');
       };
       ws.onclose = () => {
@@ -105,6 +151,8 @@ export class WsSafetyPlugin implements ISafetyPlugin {
         this.lastHandles = null;
         this.lastPanel = null;
         this.pendingSound = null;
+        this.lastRemoteHud = null;
+        this.inFlightElapse = false;
         if (this.status !== 'error') {
           this.setStatus('disconnected');
         }
@@ -126,6 +174,8 @@ export class WsSafetyPlugin implements ISafetyPlugin {
     this.lastHandles = null;
     this.lastPanel = null;
     this.pendingSound = null;
+    this.lastRemoteHud = null;
+    this.inFlightElapse = false;
     this.setStatus('disconnected');
   }
 
@@ -148,21 +198,27 @@ export class WsSafetyPlugin implements ISafetyPlugin {
   }
 
   initialize(brake: number): void {
+    this.lastInitBrake = brake;
+    this.lastDriverBrake = brake;
+    this.lastDriverPower = 0;
     this.fallback.initialize(brake);
     this.sendJson({ type: 'initialize', brake });
   }
 
   setPower(notch: number): void {
+    this.lastDriverPower = notch;
     this.fallback.setPower(notch);
     this.sendJson({ type: 'setPower', notch });
   }
 
   setBrake(notch: number): void {
+    this.lastDriverBrake = notch;
     this.fallback.setBrake(notch);
     this.sendJson({ type: 'setBrake', notch });
   }
 
   setReverser(pos: number): void {
+    this.lastDriverReverser = pos;
     this.fallback.setReverser(pos);
     this.sendJson({ type: 'setReverser', pos });
   }
@@ -183,16 +239,19 @@ export class WsSafetyPlugin implements ISafetyPlugin {
   }
 
   doorOpen(): void {
+    this.lastDoorsOpen = true;
     this.fallback.doorOpen();
     this.sendJson({ type: 'doorOpen' });
   }
 
   doorClose(): void {
+    this.lastDoorsOpen = false;
     this.fallback.doorClose();
     this.sendJson({ type: 'doorClose' });
   }
 
   setSignal(signal: number): void {
+    this.lastSignal = signal;
     this.fallback.setSignal(signal);
     this.sendJson({ type: 'setSignal', signal });
   }
@@ -207,8 +266,18 @@ export class WsSafetyPlugin implements ISafetyPlugin {
       return this.fallback.elapse(state, panel, sound);
     }
 
-    // Stream state asynchronously to local native DLL bridge (non-blocking 60fps loop)
-    this.sendJson({ type: 'elapse', state });
+    const now = Date.now();
+    // Backpressure: send next elapse only when previous returned or retry window elapsed
+    if (!this.inFlightElapse || now - this.lastElapseSentAtMs >= IN_FLIGHT_RETRY_MS) {
+      this.inFlightElapse = true;
+      this.lastElapseSentAtMs = now;
+      this.sendJson({ type: 'elapse', state });
+    }
+
+    // If bridge has not responded for > 1.5s, safely delegate to fallback without releasing brakes
+    if (this.lastResponseAtMs > 0 && now - this.lastResponseAtMs > STALE_BRIDGE_FALLBACK_MS) {
+      return this.fallback.elapse(state, panel, sound);
+    }
 
     if (this.lastPanel) {
       panel.set(this.lastPanel);
@@ -224,19 +293,45 @@ export class WsSafetyPlugin implements ISafetyPlugin {
       return this.lastHandles;
     }
 
+    // A-04: Before first bridge elapse_result arrives, preserve current driver brake/reverser
+    // instead of returning brake: 0 (which erroneously released holding brakes on connect).
     return {
-      brake: 0,
+      brake: this.lastDriverBrake,
       power: 0,
-      reverser: 1,
+      reverser: this.lastDriverReverser,
       constantSpeed: ATS_CONSTANTSPEED_CONTINUE,
     };
   }
 
   getHudState(): SafetyHudSnapshot {
     const base = this.fallback.getHudState();
-    if (this.status === 'connected') {
-      return { ...base, statusText: 'DLL ブリッジ接続中' };
+    if (this.status !== 'connected') {
+      return base;
     }
-    return base;
+
+    let intervention: SafetyIntervention = this.lastRemoteHud?.intervention ?? base.intervention;
+    if (!this.lastRemoteHud?.intervention && this.lastHandles) {
+      const ebNotch = (this.lastSpec?.brakeNotches ?? 7) + 1;
+      if (this.lastHandles.brake >= ebNotch && this.lastDriverBrake < ebNotch) {
+        intervention = 'emergency';
+      } else if (this.lastHandles.brake > this.lastDriverBrake) {
+        intervention = 'service';
+      } else {
+        intervention = 'none';
+      }
+    }
+
+    return {
+      ...base,
+      ...this.lastRemoteHud,
+      intervention,
+      statusText:
+        this.lastRemoteHud?.statusText ??
+        (intervention === 'emergency'
+          ? 'DLL ブリッジ非常動作'
+          : intervention === 'service'
+            ? 'DLL ブリッジ常用動作'
+            : 'DLL ブリッジ接続中'),
+    };
   }
 }
