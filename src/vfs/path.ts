@@ -42,6 +42,10 @@ export function getDirname(filePath: string): string {
 export function resolveRelativePath(baseFilePath: string, relativePath: string): string {
   const dir = getDirname(baseFilePath);
   const rel = relativePath.trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/');
+  // Rooted POSIX paths (`/foo`) or Windows drive paths (`C:/foo`) are already absolute
+  if (rel.startsWith('/') || /^[a-zA-Z]:\//.test(rel)) {
+    return normalizePath(rel.replace(/^[a-zA-Z]:\//, ''));
+  }
   if (!dir) return normalizePath(rel);
   return normalizePath(`${dir}/${rel}`);
 }

@@ -17,6 +17,9 @@ export type BveInputAction =
 export interface KeyboardEventLike {
   key: string;
   code: string;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
 }
 
 /**
@@ -27,6 +30,7 @@ export interface KeyboardEventLike {
  * - `F1`..`F4` -> timetable, cab panel, constant-speed, holding-brake toggles.
  */
 export function mapKeyboardEventToBveAction(e: KeyboardEventLike): BveInputAction | null {
+  if (e.ctrlKey || e.altKey || e.metaKey) return null;
   if (e.code === 'Space') return { kind: 'ats_key', key: AtsKey.S };
   if (e.key === 'Insert') return { kind: 'ats_key', key: AtsKey.A1 };
   if (e.key === 'Delete') return { kind: 'ats_key', key: AtsKey.A2 };
@@ -89,15 +93,16 @@ export function mapGamepadToNotches(
   spec: Pick<AtsVehicleSpec, 'powerNotches' | 'brakeNotches'>,
   deadzone = 0.12,
 ): GamepadNotchResult {
-  const rawAxis = axes[1] ?? 0;
+  const safeDeadzone = Number.isFinite(deadzone) ? Math.max(0, Math.min(0.95, deadzone)) : 0.12;
+  const rawAxis = Number.isFinite(axes[1]) ? axes[1]! : 0;
   let powerNotch = 0;
   let brakeNotch = 0;
 
-  if (rawAxis > deadzone) {
-    const norm = Math.min(1, (rawAxis - deadzone) / (1 - deadzone));
+  if (rawAxis > safeDeadzone) {
+    const norm = Math.min(1, (rawAxis - safeDeadzone) / (1 - safeDeadzone));
     powerNotch = Math.max(1, Math.min(spec.powerNotches, Math.round(norm * spec.powerNotches)));
-  } else if (rawAxis < -deadzone) {
-    const norm = Math.min(1, (-rawAxis - deadzone) / (1 - deadzone));
+  } else if (rawAxis < -safeDeadzone) {
+    const norm = Math.min(1, (-rawAxis - safeDeadzone) / (1 - safeDeadzone));
     const maxB = spec.brakeNotches + 1; // Includes EB
     brakeNotch = Math.max(1, Math.min(maxB, Math.round(norm * maxB)));
   }

@@ -145,14 +145,20 @@ export class AiTrainManager {
         }
       } else if (rt.phase === 'running') {
         const targetStop = def.stops[rt.nextStopIdx];
+        const effDecel = Math.max(0.2, rt.decelMs2);
         if (targetStop) {
           const remaining = (targetStop.distance - rt.headDistanceM) * def.direction;
-          const brakingDist = (rt.speedMs * rt.speedMs) / Math.max(0.2, 2 * rt.decelMs2);
+          const brakingDist = (rt.speedMs * rt.speedMs) / (2 * effDecel);
+          const nextMaxSpeedMs = Math.max(0, targetStop.maxSpeedKmh / 3.6);
+          const slowdownDist =
+            rt.speedMs > nextMaxSpeedMs
+              ? (rt.speedMs * rt.speedMs - nextMaxSpeedMs * nextMaxSpeedMs) / (2 * effDecel)
+              : 0;
 
           if (remaining <= 1.0) {
             // Reached stop waypoint
             rt.headDistanceM = targetStop.distance;
-            rt.maxSpeedMs = targetStop.maxSpeedKmh / 3.6;
+            rt.maxSpeedMs = nextMaxSpeedMs;
             rt.accelMs2 = targetStop.accelKmhPerSec / 3.6;
             rt.decelMs2 = targetStop.decelKmhPerSec / 3.6;
             rt.nextStopIdx += 1;
@@ -166,11 +172,18 @@ export class AiTrainManager {
             }
           } else if (targetStop.stopDurationSec > 0 && remaining <= brakingDist + 3) {
             // Decelerate smoothly into station stop
-            rt.speedMs = Math.max(0.5, rt.speedMs - rt.decelMs2 * safeDt);
+            rt.speedMs = Math.max(0.5, rt.speedMs - effDecel * safeDt);
+          } else if (
+            targetStop.stopDurationSec <= 0 &&
+            rt.speedMs > nextMaxSpeedMs &&
+            remaining <= slowdownDist + 3
+          ) {
+            // Decelerate ahead of pass-through speed reduction
+            rt.speedMs = Math.max(nextMaxSpeedMs, rt.speedMs - effDecel * safeDt);
           } else if (rt.speedMs < rt.maxSpeedMs) {
             rt.speedMs = Math.min(rt.maxSpeedMs, rt.speedMs + rt.accelMs2 * safeDt);
           } else if (rt.speedMs > rt.maxSpeedMs) {
-            rt.speedMs = Math.max(rt.maxSpeedMs, rt.speedMs - rt.decelMs2 * safeDt);
+            rt.speedMs = Math.max(rt.maxSpeedMs, rt.speedMs - effDecel * safeDt);
           }
         } else {
           // Cruise smoothly past final waypoint

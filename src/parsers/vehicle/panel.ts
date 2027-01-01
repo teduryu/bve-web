@@ -142,7 +142,7 @@ export function parsePanelText(text: string, panelPath: string): PanelConfig {
         lastAngleDeg: parseNum(currentProps.lastangle ?? '120', 120),
         minimum: parseNum(currentProps.minimum ?? '0', 0),
         maximum: parseNum(currentProps.maximum ?? '120', 120),
-        naturalFreq: Math.max(0.5, parseNum(currentProps.naturalfreq ?? '14', 14)),
+        naturalFreq: Math.max(0, parseNum(currentProps.naturalfreq ?? '14', 14)),
         dampingRatio: Math.max(0.1, parseNum(currentProps.dampingratio ?? '0.7', 0.7)),
         stopPin: parseBool(currentProps.stoppin, false),
         backstop: parseBool(currentProps.backstop, false),
@@ -180,7 +180,7 @@ export function parsePanelText(text: string, panelPath: string): PanelConfig {
         lastAngleDeg: parseNum(currentProps.lastangle ?? '120', 120),
         minimum: parseNum(currentProps.minimum ?? '0', 0),
         maximum: parseNum(currentProps.maximum ?? '120', 120),
-        step: Math.max(0.1, parseNum(currentProps.step ?? '2', 2)),
+        step: Math.max(0, parseNum(currentProps.step ?? '2', 2)),
         color: currentProps.color ? normalizeColor(currentProps.color, '#38bdf8') : '#38bdf8',
         layer: Math.trunc(parseNum(currentProps.layer ?? '0', 0)),
       };

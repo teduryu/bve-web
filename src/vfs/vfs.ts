@@ -182,6 +182,19 @@ export class MemoryVfs implements VirtualFileSystem {
             reject(new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`));
             return;
           }
+          // Verify actual inflated byte count (do not trust ZIP header originalSize alone)
+          let actualBytes = 0;
+          for (const chunk of Object.values(data)) {
+            actualBytes += chunk.byteLength;
+            if (actualBytes > maxTotalBytes) {
+              reject(
+                new Error(
+                  `ZIP archive actual uncompressed size exceeds limit (${maxTotalBytes} bytes)`,
+                ),
+              );
+              return;
+            }
+          }
           resolve(data);
         },
       );

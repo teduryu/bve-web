@@ -185,6 +185,8 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
     this.snAlarmActive = false;
     this.snAlarmTimerSec = 0;
     this.snEbLatched = false;
+    this.snChimePending = false;
+    this.atcDingPending = false;
     this.atcBrakeActive = false;
     this.atcBeaconLimitKmh = null;
     this.atspBrakeActive = false;
@@ -405,7 +407,7 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
         const beaconRem = Math.max(0, this.atspBeaconStopTargetM - state.location);
         stopDistM = stopDistM !== null ? Math.min(stopDistM, beaconRem) : beaconRem;
       }
-      if (stopDistM !== null && stopDistM <= 600) {
+      if (stopDistM !== null && stopDistM <= 1000) {
         const dEff = Math.max(0, stopDistM - 15);
         const patternMs = Math.sqrt(2 * 0.72 * dEff);
         this.atspPatternSpeedKmh = Math.min(130, patternMs * 3.6);

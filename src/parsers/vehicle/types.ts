@@ -160,6 +160,8 @@ export interface PerformanceTable {
   powerCurrentCircuits?: CurrentCircuitCurves;
   brakeCurrentCircuits?: CurrentCircuitCurves;
   params?: PerformanceParamsTable | null;
+  powerParams?: PerformanceParamsTable | null;
+  brakeParams?: PerformanceParamsTable | null;
 }
 
 export interface PanelBaseConfig {

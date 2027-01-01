@@ -4,6 +4,7 @@ import {
   createDefaultVehicleParameters,
   sampleForceCurve,
   samplePerformanceParam,
+  type ForceCurveRow,
   type LoadedVehicleSpec,
   type PerformanceTable,
   type VehicleParameters,
@@ -106,6 +107,8 @@ export class TrainPhysicsEngine {
   private doorCloseRemainingSec = 0;
   private powerDelayRemainingSec = 0;
   private brakeDelayRemainingSec = 0;
+  private airSupplementDelayRemainingSec = 0;
+  private wasAirSupplementActive = false;
   private passengerLoadKg = 0;
 
   // V-09: ConstantSpeedControl, HoldingBrake, Wheel Slip/Slide & Jerk Limit
@@ -506,12 +509,19 @@ export class TrainPhysicsEngine {
       this.performance.brakeForce.length > 0 ||
       (this.performance.brakeForceMax?.length ?? 0) > 0;
     const brakeFrac = Math.min(1, effBrake / Math.max(1, this.params.brakeNotchCount));
+    const powerAllowed =
+      this.reverser !== 0 &&
+      this.doorsClosed &&
+      effPower > 0 &&
+      !isEb &&
+      !(this.params.brakePriority && effBrake > 0);
     const regenSpeedAllowed =
       speedKmhAbs > 0.05 &&
       (this.params.regenerationLimitKmh <= 0 || speedKmhAbs >= this.params.regenerationLimitKmh);
 
     let electricBrakeN = 0;
-    if (brakeActive && !isEb && regenSpeedAllowed && hasBrakeForceTable) {
+    // Suppress regenerative braking while motors are actively powering (`BrakePriority = false` two-handle cab)
+    if (!powerAllowed && brakeActive && !isEb && regenSpeedAllowed && hasBrakeForceTable) {
       let perMotorBrakeN = 0;
       if (this.performance.brakeForce.length > 0) {
         const cols = this.performance.brakeForce[0]!.forcesN.length;
@@ -528,7 +538,8 @@ export class TrainPhysicsEngine {
         const capN = sampleForceCurve(this.performance.brakeForceMax, speedKmhAbs, 1);
         perMotorBrakeN = Math.min(perMotorBrakeN, capN);
       }
-      const paramForceMax = samplePerformanceParam(this.performance.params, 'forcemax', speedKmhAbs);
+      const brakeParams = this.performance.brakeParams ?? this.performance.params;
+      const paramForceMax = samplePerformanceParam(brakeParams, 'forcemax', speedKmhAbs);
       if (paramForceMax !== null) {
         perMotorBrakeN = Math.min(perMotorBrakeN, Math.max(0, paramForceMax));
       }
@@ -627,10 +638,21 @@ export class TrainPhysicsEngine {
       airSupplementActive = electricBrakeN > 0 || (effBrake > 0 && !regenSpeedAllowed);
     }
 
-    // 3d. Drive Motor/Trailer BC cylinders via [BcServo] / [AirSupplement] rate limits
+    // 3d. Drive Motor/Trailer BC cylinders via [BcServo] / [AirSupplement] rate limits & delay
+    if (airSupplementActive && !this.wasAirSupplementActive) {
+      this.airSupplementDelayRemainingSec = this.params.airSupplement.delaySec;
+    } else if (!airSupplementActive) {
+      this.airSupplementDelayRemainingSec = 0;
+    }
+    this.wasAirSupplementActive = airSupplementActive;
+    if (this.airSupplementDelayRemainingSec > 0) {
+      this.airSupplementDelayRemainingSec = Math.max(0, this.airSupplementDelayRemainingSec - safeDt);
+    }
+
     if (pluginIntervening || isEb || this.brakeDelayRemainingSec <= 0 || effBrake === this.appliedBrakeNotch) {
       const servo = this.params.bcServo;
       const supp = this.params.airSupplement;
+      const suppReady = !airSupplementActive || isEb || this.airSupplementDelayRemainingSec <= 0;
       const rateUp = airSupplementActive
         ? Math.min(servo.rateUpPaPerSec, supp.rateUpPaPerSec)
         : servo.rateUpPaPerSec;
@@ -638,13 +660,15 @@ export class TrainPhysicsEngine {
         ? Math.min(servo.rateDownPaPerSec, supp.rateDownPaPerSec)
         : servo.rateDownPaPerSec;
 
-      this.motorBcPressurePa = stepRateLimited(
-        this.motorBcPressurePa,
-        targetMotorBcPa,
-        rateUp,
-        rateDown,
-        safeDt,
-      );
+      if (suppReady) {
+        this.motorBcPressurePa = stepRateLimited(
+          this.motorBcPressurePa,
+          targetMotorBcPa,
+          rateUp,
+          rateDown,
+          safeDt,
+        );
+      }
       this.trailerBcPressurePa = stepRateLimited(
         this.trailerBcPressurePa,
         targetTrailerBcPa,
@@ -694,19 +718,14 @@ export class TrainPhysicsEngine {
     let tractionN = 0;
     let holdingBrakeForceN = 0;
     let targetCurrentA = 0;
-    const powerAllowed =
-      this.reverser !== 0 &&
-      this.doorsClosed &&
-      effPower > 0 &&
-      !isEb &&
-      !(this.params.brakePriority && effBrake > 0);
+    const powerParams = this.performance.powerParams ?? this.performance.params;
 
     if (powerAllowed) {
       let perMotorN = sampleForceCurve(this.performance.powerForce, speedKmhAbs, effPower);
       if (this.performance.powerForceMax && this.performance.powerForceMax.length > 0) {
         perMotorN = Math.min(perMotorN, sampleForceCurve(this.performance.powerForceMax, speedKmhAbs, 1));
       }
-      const paramForceMax = samplePerformanceParam(this.performance.params, 'forcemax', speedKmhAbs);
+      const paramForceMax = samplePerformanceParam(powerParams, 'forcemax', speedKmhAbs);
       if (paramForceMax !== null) {
         perMotorN = Math.min(perMotorN, Math.max(0, paramForceMax));
       }
@@ -731,6 +750,13 @@ export class TrainPhysicsEngine {
 
       if (holdingBrakeForceN > 0) {
         targetCurrentA = -Math.min(180, holdingBrakeForceN / 500);
+      } else if (this.performance.powerCurrentCircuits && (this.performance.powerCurrentCircuits.b || this.performance.powerCurrentCircuits.c)) {
+        const circuits = this.performance.powerCurrentCircuits;
+        const activeTables = [circuits.a, circuits.b, circuits.c].filter((t): t is ForceCurveRow[] => Boolean(t && t.length > 0));
+        const avgA =
+          activeTables.reduce((sum, tbl) => sum + sampleForceCurve(tbl, speedKmhAbs, effPower), 0) /
+          Math.max(1, activeTables.length);
+        targetCurrentA = avgA * constSpeedScale;
       } else if (this.performance.powerCurrent.length > 0) {
         targetCurrentA = sampleForceCurve(this.performance.powerCurrent, speedKmhAbs, effPower) * constSpeedScale;
       } else {
@@ -743,7 +769,7 @@ export class TrainPhysicsEngine {
             sampleForceCurve(this.performance.powerCurrentMax, speedKmhAbs, 1),
           );
         }
-        const paramCurrMax = samplePerformanceParam(this.performance.params, 'currentmax', speedKmhAbs);
+        const paramCurrMax = samplePerformanceParam(powerParams, 'currentmax', speedKmhAbs);
         if (paramCurrMax !== null) {
           targetCurrentA = Math.min(targetCurrentA, Math.max(0, paramCurrMax));
         }
@@ -769,6 +795,12 @@ export class TrainPhysicsEngine {
           rawRegenA = Math.min(
             rawRegenA,
             sampleForceCurve(this.performance.brakeCurrentMax, speedKmhAbs, 1),
+          );
+        }
+        if (this.performance.brakeCurrent0 && this.performance.brakeCurrent0.length > 0) {
+          rawRegenA = Math.max(
+            rawRegenA,
+            sampleForceCurve(this.performance.brakeCurrent0, speedKmhAbs, 1),
           );
         }
         targetCurrentA = -Math.abs(rawRegenA);

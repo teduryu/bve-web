@@ -48,6 +48,7 @@ interface MaterialBucket {
   normals: number[];
   uvs: number[];
   colors: number[];
+  hasVertexAlpha: boolean;
 }
 
 function buildGeometryFromDirectXMesh(
@@ -57,21 +58,19 @@ function buildGeometryFromDirectXMesh(
   geometry: THREE.BufferGeometry;
   triangleCount: number;
   materialSlots: number[];
-  hasVertexAlpha: boolean;
+  slotHasVertexAlpha: Map<number, boolean>;
 } {
   const zSign = convertLeftHanded ? -1 : 1;
-  const hasNormals = Boolean(mesh.normals && mesh.normals.length > 0 && mesh.faceNormals);
+  const hasNormals = Boolean(mesh.normals && mesh.normals.length >= 3);
   const hasUvs = Boolean(mesh.textureCoords && mesh.textureCoords.length > 0);
   const hasColors = Boolean(mesh.vertexColors && mesh.vertexColors.length > 0);
 
   // Build RGBA vertex color lookup map (preserving vertex alpha `vc.a` — R-13)
   let colorByVert: Map<number, [number, number, number, number]> | null = null;
-  let hasVertexAlpha = false;
   if (hasColors && mesh.vertexColors) {
     colorByVert = new Map();
     for (const vc of mesh.vertexColors) {
       const a = Number.isFinite(vc.a) ? Math.max(0, Math.min(1, vc.a)) : 1;
-      if (a < 0.999) hasVertexAlpha = true;
       colorByVert.set(vc.index, [vc.r, vc.g, vc.b, a]);
     }
   }
@@ -83,7 +82,7 @@ function buildGeometryFromDirectXMesh(
   function getBucket(matIndex: number): MaterialBucket {
     let b = buckets.get(matIndex);
     if (!b) {
-      b = { positions: [], normals: [], uvs: [], colors: [] };
+      b = { positions: [], normals: [], uvs: [], colors: [], hasVertexAlpha: false };
       buckets.set(matIndex, b);
     }
     return b;
@@ -97,10 +96,15 @@ function buildGeometryFromDirectXMesh(
 
     if (hasNormals && mesh.normals) {
       const ni = nIdx ?? vIdx;
-      const nx = mesh.normals[ni * 3] ?? 0;
-      const ny = mesh.normals[ni * 3 + 1] ?? 1;
-      const nz = (mesh.normals[ni * 3 + 2] ?? 0) * zSign;
-      bucket.normals.push(nx, ny, nz);
+      const base = ni * 3;
+      if (base >= 0 && base + 2 < mesh.normals.length) {
+        const nx = mesh.normals[base]!;
+        const ny = mesh.normals[base + 1]!;
+        const nz = mesh.normals[base + 2]! * zSign;
+        bucket.normals.push(nx, ny, nz);
+      } else {
+        bucket.normals.push(0, 1, 0);
+      }
     }
 
     if (hasUvs && mesh.textureCoords) {
@@ -111,6 +115,7 @@ function buildGeometryFromDirectXMesh(
 
     if (colorByVert) {
       const c = colorByVert.get(vIdx) ?? [1, 1, 1, 1];
+      if (c[3] < 0.999) bucket.hasVertexAlpha = true;
       bucket.colors.push(c[0], c[1], c[2], c[3]);
     }
   };
@@ -186,7 +191,11 @@ function buildGeometryFromDirectXMesh(
   }
   geometry.computeBoundingSphere();
 
-  return { geometry, triangleCount, materialSlots, hasVertexAlpha };
+  const slotHasVertexAlpha = new Map<number, boolean>();
+  for (const slot of materialSlots) {
+    slotHasVertexAlpha.set(slot, buckets.get(slot)?.hasVertexAlpha ?? false);
+  }
+  return { geometry, triangleCount, materialSlots, slotHasVertexAlpha };
 }
 
 function buildMaterialDedupKey(
@@ -303,7 +312,7 @@ export async function buildThreeGroupFromDirectX(
   };
 
   async function buildMeshNode(mesh: DirectXMesh): Promise<THREE.Mesh> {
-    const { geometry, triangleCount, materialSlots, hasVertexAlpha } = buildGeometryFromDirectXMesh(
+    const { geometry, triangleCount, materialSlots, slotHasVertexAlpha } = buildGeometryFromDirectXMesh(
       mesh,
       convertLeftHanded,
     );
@@ -316,10 +325,11 @@ export async function buildThreeGroupFromDirectX(
 
     for (const slot of materialSlots) {
       const dxMat = mesh.materials[slot];
+      const bucketVertexAlpha = slotHasVertexAlpha.get(slot) ?? false;
       const threeMat = await createOrReuseThreeMaterial(
         dxMat,
         hasVertexColors,
-        hasVertexAlpha,
+        bucketVertexAlpha,
         options,
         warnings,
         counters,

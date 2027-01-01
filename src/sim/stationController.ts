@@ -275,7 +275,7 @@ export class StationController {
       return actions;
     }
 
-    if (!target.isPass && offsetM > target.marginMax + 2) {
+    if (!target.isPass && offsetM > target.marginMax) {
       // Overrun
       this.phase = 'overrun';
       this.lastStopRecord = {

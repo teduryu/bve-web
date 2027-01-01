@@ -94,6 +94,8 @@ export class VfsTextureLoader {
   private readonly ddsLoader = new DDSLoader();
   private readonly cache = new Map<string, Promise<TextureLoadResult>>();
   private readonly ownedTextures = new Set<THREE.Texture>();
+  private readonly ownedBitmaps = new Set<ImageBitmap>();
+  private disposed = false;
 
   constructor(vfs: VirtualFileSystem) {
     this.vfs = vfs;
@@ -146,15 +148,23 @@ export class VfsTextureLoader {
         tex.minFilter = parsed.mipmapCount > 1 ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
         tex.magFilter = THREE.LinearFilter;
         tex.needsUpdate = true;
+        if (this.disposed) {
+          tex.dispose();
+          return { texture: null, resolvedPath };
+        }
         this.ownedTextures.add(tex);
-        // DXT3/DXT5 carry alpha channels; DXT1 may use 1-bit cutout
-        const isDxtAlpha =
+        // DXT3/DXT5 carry smooth alpha channels; RGBA DXT1 carries 1-bit cutout alpha
+        const alphaMode: TextureAlphaMode =
           parsed.format === THREE.RGBA_S3TC_DXT3_Format ||
-          parsed.format === THREE.RGBA_S3TC_DXT5_Format;
+          parsed.format === THREE.RGBA_S3TC_DXT5_Format
+            ? 'blend'
+            : parsed.format === THREE.RGBA_S3TC_DXT1_Format
+              ? 'cutout'
+              : 'opaque';
         return {
           texture: tex,
           resolvedPath,
-          alphaMode: isDxtAlpha ? 'blend' : 'opaque',
+          alphaMode,
         };
       }
 
@@ -171,6 +181,15 @@ export class VfsTextureLoader {
       copy.set(bytes);
       const blob = new Blob([copy], { type: mime });
       const image = await decodeImageBlob(blob);
+      if (this.disposed) {
+        if (typeof ImageBitmap !== 'undefined' && image instanceof ImageBitmap) {
+          image.close();
+        }
+        return { texture: null, resolvedPath };
+      }
+      if (typeof ImageBitmap !== 'undefined' && image instanceof ImageBitmap) {
+        this.ownedBitmaps.add(image);
+      }
       const alphaMode = detectImageAlphaMode(image, ext);
       const tex = new THREE.Texture(image);
       // DirectX .x UV origin is top-left (v=0 at top), matching flipY = false
@@ -191,10 +210,19 @@ export class VfsTextureLoader {
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const tex of this.ownedTextures) {
       tex.dispose();
     }
     this.ownedTextures.clear();
+    for (const bmp of this.ownedBitmaps) {
+      try {
+        bmp.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.ownedBitmaps.clear();
     this.cache.clear();
   }
 }

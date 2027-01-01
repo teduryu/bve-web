@@ -156,6 +156,33 @@ function normalizeTrackKey(raw: string): string {
  * Resolves `include`, `Structure.Load`, `Station.Load`, `$variables`, alignment, tracks,
  * `Structure.Put` / `Put0`, and `Repeater.Begin` / `Begin0` / `End`.
  */
+function splitQuotedCsv(line: string): string[] {
+  const cells: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (quote) {
+      if (ch === quote && !isEscapedQuote(line, i)) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ',') {
+      cells.push(current.trim());
+      current = '';
+    } else if (ch === '#' || ch === ';') {
+      break;
+    } else {
+      current += ch;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
 function parseSoundListText(
   text: string,
   listPath: string,
@@ -166,7 +193,7 @@ function parseSoundListText(
   for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
     const line = lines[i]!.trim();
     if (!line || line.startsWith('#') || line.startsWith(';')) continue;
-    const parts = line.split(',');
+    const parts = splitQuotedCsv(line);
     if (parts.length < 2) continue;
     const key = parts[0]!.trim().toLowerCase();
     const rel = parts[1]!.trim().replace(/^['"]|['"]$/g, '');
@@ -188,7 +215,7 @@ export async function parseRouteMapFromVfs(
   entryMapPath: string,
 ): Promise<ParsedRouteMap> {
   const scannedFiles: string[] = [];
-  const visited = new Set<string>();
+  const activeIncludeStack = new Set<string>();
   const warnings: string[] = [];
 
   const structures = new Map<string, StructureListEntry>();
@@ -233,6 +260,9 @@ export async function parseRouteMapFromVfs(
   };
 
   let gauge = 1.067;
+  let lastCurveRadius = 0;
+  let lastCurveCant = 0;
+  let lastGradient = 0;
   let minDistance = Infinity;
   let maxDistance = -Infinity;
   let putBetweenCount = 0;
@@ -252,15 +282,25 @@ export async function parseRouteMapFromVfs(
 
   async function processFile(mapPath: string): Promise<void> {
     const key = mapPath.toLowerCase();
-    if (visited.has(key)) return;
-    visited.add(key);
+    if (activeIncludeStack.has(key)) {
+      warnings.push(`Cyclic include detected and skipped: ${mapPath}`);
+      return;
+    }
+    activeIncludeStack.add(key);
+    try {
+      await processFileBody(mapPath);
+    } finally {
+      activeIncludeStack.delete(key);
+    }
+  }
 
+  async function processFileBody(mapPath: string): Promise<void> {
     if (!vfs.has(mapPath)) {
       warnings.push(`Map file not found: ${mapPath}`);
       return;
     }
 
-    scannedFiles.push(mapPath);
+    if (!scannedFiles.includes(mapPath)) scannedFiles.push(mapPath);
     const decoded = await vfs.readText(mapPath);
     const lines = decoded.text.replace(/^\uFEFF/, '').split(/\r?\n/);
     const parsedHeader = parseBveHeaderLine(lines[0] ?? '');
@@ -449,28 +489,27 @@ export async function parseRouteMapFromVfs(
           } else if (sub1 === 'begintransition') {
             curves.push({ distance: d, kind: 'begin_transition', radius: 0, cant: 0 });
           } else if (sub1 === 'begin') {
-            curves.push({
-              distance: d,
-              kind: 'begin',
-              radius: evalNumArg(rawArgs, 0, env, 0),
-              cant: evalNumArg(rawArgs, 1, env, 0),
-            });
+            const radius = evalNumArg(rawArgs, 0, env, 0);
+            const cant = evalNumArg(rawArgs, 1, env, 0);
+            lastCurveRadius = radius;
+            lastCurveCant = cant;
+            curves.push({ distance: d, kind: 'begin', radius, cant });
           } else if (sub1 === 'end') {
+            lastCurveRadius = 0;
+            lastCurveCant = 0;
             curves.push({ distance: d, kind: 'end', radius: 0, cant: 0 });
           } else if (sub1 === 'interpolate') {
-            curves.push({
-              distance: d,
-              kind: 'interpolate',
-              radius: evalNumArg(rawArgs, 0, env, 0),
-              cant: evalNumArg(rawArgs, 1, env, 0),
-            });
+            const radius = evalNumArg(rawArgs, 0, env, lastCurveRadius);
+            const cant = evalNumArg(rawArgs, 1, env, lastCurveCant);
+            lastCurveRadius = radius;
+            lastCurveCant = cant;
+            curves.push({ distance: d, kind: 'interpolate', radius, cant });
           } else if (sub1 === 'change') {
-            curves.push({
-              distance: d,
-              kind: 'change',
-              radius: evalNumArg(rawArgs, 0, env, 0),
-              cant: evalNumArg(rawArgs, 1, env, 0),
-            });
+            const radius = evalNumArg(rawArgs, 0, env, lastCurveRadius);
+            const cant = evalNumArg(rawArgs, 1, env, lastCurveCant);
+            lastCurveRadius = radius;
+            lastCurveCant = cant;
+            curves.push({ distance: d, kind: 'change', radius, cant });
           }
           continue;
         }
@@ -478,17 +517,18 @@ export async function parseRouteMapFromVfs(
         // Gradient.*
         if (root === 'gradient') {
           if (sub1 === 'begintransition') {
-            gradients.push({ distance: d, kind: 'begin_transition', gradient: 0 });
+            gradients.push({ distance: d, kind: 'begin_transition', gradient: lastGradient });
           } else if (sub1 === 'begin') {
-            gradients.push({ distance: d, kind: 'begin', gradient: evalNumArg(rawArgs, 0, env, 0) });
+            const gradient = evalNumArg(rawArgs, 0, env, 0);
+            lastGradient = gradient;
+            gradients.push({ distance: d, kind: 'begin', gradient });
           } else if (sub1 === 'end') {
+            lastGradient = 0;
             gradients.push({ distance: d, kind: 'end', gradient: 0 });
           } else if (sub1 === 'interpolate') {
-            gradients.push({
-              distance: d,
-              kind: 'interpolate',
-              gradient: evalNumArg(rawArgs, 0, env, 0),
-            });
+            const gradient = evalNumArg(rawArgs, 0, env, lastGradient);
+            lastGradient = gradient;
+            gradients.push({ distance: d, kind: 'interpolate', gradient });
           }
           continue;
         }

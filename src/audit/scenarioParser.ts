@@ -38,23 +38,27 @@ function stripComment(line: string): string {
 }
 
 export function parseWeightedPaths(value: string): WeightedPath[] {
-  return value
-    .split('|')
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0)
-    .map((part) => {
-      const starIdx = part.lastIndexOf('*');
-      if (starIdx !== -1) {
-        const maybeWeight = Number(part.slice(starIdx + 1).trim());
-        if (Number.isFinite(maybeWeight) && maybeWeight > 0) {
-          return {
+  const results: WeightedPath[] = [];
+  for (const raw of value.split('|')) {
+    const part = raw.trim();
+    if (!part) continue;
+    const starIdx = part.lastIndexOf('*');
+    if (starIdx !== -1) {
+      const weightToken = part.slice(starIdx + 1).trim();
+      const maybeWeight = weightToken !== '' ? Number(weightToken) : Number.NaN;
+      if (Number.isFinite(maybeWeight)) {
+        if (maybeWeight > 0) {
+          results.push({
             path: part.slice(0, starIdx).trim(),
             weight: maybeWeight,
-          };
+          });
         }
+        continue;
       }
-      return { path: part, weight: 1 };
-    });
+    }
+    results.push({ path: part, weight: 1 });
+  }
+  return results;
 }
 
 /**

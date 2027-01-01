@@ -68,8 +68,12 @@ export function computePanelLayout(
 ): PanelViewportLayout {
   const safeW = Math.max(1, viewportW);
   const safeH = Math.max(1, viewportH);
-  const panelW = Math.max(1, base.right - base.left);
-  const panelH = Math.max(1, base.bottom - base.top);
+  const res = Number.isFinite(base.resolution) && base.resolution > 0 ? base.resolution : 1024;
+  const effRight = base.right === 1024 && base.left === 0 && res !== 1024 ? res : base.right;
+  const effBottom =
+    base.bottom === 768 && base.top === 0 && res !== 1024 ? Math.round((res * 3) / 4) : base.bottom;
+  const panelW = Math.max(1, effRight - base.left);
+  const panelH = Math.max(1, effBottom - base.top);
   const scale = Math.max(safeW / panelW, safeH / panelH);
 
   // Anchor `Center` to viewport center, clamped so `[left..right]` x `[top..bottom]` covers viewport
@@ -120,6 +124,23 @@ export function stepNeedleSpring(
 ): NeedleSpringState {
   const safeDt = Math.min(0.05, Math.max(0, dt));
   if (safeDt <= 0) return state;
+
+  // NaturalFreq === 0 means instant (rigid) needle response with no spring lag
+  if (Number.isFinite(naturalFreq) && naturalFreq <= 0) {
+    let angle = targetRad;
+    if (stops && (stops.stopPin || stops.backstop)) {
+      const lo = Math.min(stops.initialAngleRad, stops.lastAngleRad);
+      const hi = Math.max(stops.initialAngleRad, stops.lastAngleRad);
+      const dir = stops.lastAngleRad >= stops.initialAngleRad ? 1 : -1;
+      if (stops.stopPin) {
+        angle = Math.max(lo, Math.min(hi, angle));
+      } else if (stops.backstop) {
+        if (dir >= 0 && angle < stops.initialAngleRad) angle = stops.initialAngleRad;
+        else if (dir < 0 && angle > stops.initialAngleRad) angle = stops.initialAngleRad;
+      }
+    }
+    return { angleRad: angle, angularVel: 0 };
+  }
 
   // Analytical solution is unconditionally stable for all finite wn; no 28 rad/s artificial cap
   const wn = Math.min(2000, Math.max(0.5, Number.isFinite(naturalFreq) ? naturalFreq : 12));
@@ -524,32 +545,51 @@ export class CabPanelRenderer {
         ctx.globalAlpha = prevAlpha;
       }
     } else if (dayImg) {
-      drawFn(dayImg);
+      if (illum < 0.999 && 'filter' in ctx) {
+        const prevFilter = ctx.filter;
+        const brightness = 0.25 + 0.75 * illum;
+        ctx.filter = `brightness(${brightness.toFixed(3)})`;
+        drawFn(dayImg);
+        ctx.filter = prevFilter;
+      } else {
+        drawFn(dayImg);
+      }
     } else if (nightImg) {
       drawFn(nightImg);
     }
   }
 
   render(telemetry: TrainTelemetrySnapshot, dt: number, options?: CabPanelRenderOptions): void {
+    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
     const parent = this.canvas.parentElement;
+    let cssW = this.canvas.width / dpr;
+    let cssH = this.canvas.height / dpr;
     if (parent) {
       const w = parent.clientWidth;
       const h = parent.clientHeight;
-      if (w > 0 && h > 0 && (this.canvas.width !== w || this.canvas.height !== h)) {
-        this.canvas.width = w;
-        this.canvas.height = h;
+      if (w > 0 && h > 0) {
+        cssW = w;
+        cssH = h;
+        const targetW = Math.round(w * dpr);
+        const targetH = Math.round(h * dpr);
+        if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+          this.canvas.width = targetW;
+          this.canvas.height = targetH;
+        }
       }
     }
 
     const ctx = this.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     if (!this.visible || !this.panel) return;
 
     const base = this.panel.base;
-    const layout = computePanelLayout(base, this.canvas.width, this.canvas.height);
+    const layout = computePanelLayout(base, cssW, cssH);
     const cabIlluminance = options?.cabIlluminance ?? 1.0;
 
     ctx.save();
+    ctx.scale(dpr, dpr);
     ctx.translate(layout.offsetX, layout.offsetY);
     ctx.scale(layout.scale, layout.scale);
 
@@ -693,15 +733,19 @@ export class CabPanelRenderer {
     const nightImg = this.getImage(el.nighttimeImage, el.transparentColor);
     const refImg = dayImg ?? nightImg;
     if (!refImg) return;
-    const iw = refImg instanceof HTMLImageElement ? refImg.naturalWidth : (refImg as HTMLCanvasElement).width;
     const ih = refImg instanceof HTMLImageElement ? refImg.naturalHeight : (refImg as HTMLCanvasElement).height;
-    const frameCount = Math.max(1, Math.floor(ih / el.interval));
+    const stepH = Math.min(el.interval, Math.max(1, ih));
+    const frameCount = Math.max(1, Math.floor(ih / stepH));
     const rawVal = evaluatePanelSubject(el.subject, telemetry, options);
     const idx = resolveDigitalNumberFrame(el.subject, rawVal, frameCount);
     if (idx === null) return;
 
     this.drawDayNight(ctx, dayImg, nightImg, cabIlluminance, (img) => {
-      ctx.drawImage(img, 0, idx * el.interval, iw, el.interval, el.x, el.y, iw, el.interval);
+      const imgW = img instanceof HTMLImageElement ? img.naturalWidth : (img as HTMLCanvasElement).width;
+      const imgH = img instanceof HTMLImageElement ? img.naturalHeight : (img as HTMLCanvasElement).height;
+      const sy = Math.min(idx * stepH, Math.max(0, imgH - 1));
+      const sh = Math.min(stepH, Math.max(1, imgH - sy));
+      ctx.drawImage(img, 0, sy, imgW, sh, el.x, el.y, imgW, sh);
     });
   }
 

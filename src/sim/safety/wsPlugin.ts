@@ -58,6 +58,7 @@ export class WsSafetyPlugin implements ISafetyPlugin {
   private inFlightElapse = false;
   private lastElapseSentAtMs = 0;
   private lastResponseAtMs = 0;
+  private staleFallbackActive = false;
 
   private onStatusChange: ((status: WsBridgeStatus) => void) | null = null;
 
@@ -109,6 +110,7 @@ export class WsSafetyPlugin implements ISafetyPlugin {
         this.inFlightElapse = false;
         this.lastElapseSentAtMs = 0;
         this.lastResponseAtMs = Date.now();
+        this.staleFallbackActive = false;
         this.setStatus('connected');
         this.replayStateToBridge();
       };
@@ -118,6 +120,7 @@ export class WsSafetyPlugin implements ISafetyPlugin {
           if (msg.type === 'elapse_result' && msg.handles) {
             this.inFlightElapse = false;
             this.lastResponseAtMs = Date.now();
+            this.staleFallbackActive = false;
             this.lastHandles = msg.handles;
             if (msg.hud) {
               this.lastRemoteHud = msg.hud;
@@ -176,12 +179,17 @@ export class WsSafetyPlugin implements ISafetyPlugin {
     this.pendingSound = null;
     this.lastRemoteHud = null;
     this.inFlightElapse = false;
+    this.staleFallbackActive = false;
     this.setStatus('disconnected');
   }
 
   private sendJson(payload: unknown): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(payload));
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && (this.ws.bufferedAmount ?? 0) < 65536) {
+      try {
+        this.ws.send(JSON.stringify(payload));
+      } catch {
+        // Ignore transient send errors; socket close/error handlers manage reconnect state
+      }
     }
   }
 
@@ -276,8 +284,10 @@ export class WsSafetyPlugin implements ISafetyPlugin {
 
     // If bridge has not responded for > 1.5s, safely delegate to fallback without releasing brakes
     if (this.lastResponseAtMs > 0 && now - this.lastResponseAtMs > STALE_BRIDGE_FALLBACK_MS) {
+      this.staleFallbackActive = true;
       return this.fallback.elapse(state, panel, sound);
     }
+    this.staleFallbackActive = false;
 
     if (this.lastPanel) {
       panel.set(this.lastPanel);
@@ -305,7 +315,7 @@ export class WsSafetyPlugin implements ISafetyPlugin {
 
   getHudState(): SafetyHudSnapshot {
     const base = this.fallback.getHudState();
-    if (this.status !== 'connected') {
+    if (this.status !== 'connected' || this.staleFallbackActive) {
       return base;
     }
 

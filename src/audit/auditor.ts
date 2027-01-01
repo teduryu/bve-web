@@ -125,33 +125,60 @@ export async function discoverScenarios(vfs: VirtualFileSystem): Promise<Discove
   return found.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+function isEscapedQuoteLocal(str: string, quoteIdx: number): boolean {
+  let backslashes = 0;
+  for (let j = quoteIdx - 1; j >= 0 && str[j] === '\\'; j--) backslashes += 1;
+  return (backslashes & 1) === 1;
+}
+
 function stripMapComments(text: string): string {
-  // Remove # and // comments while respecting single-quoted string literals
+  // Remove # and // comments while respecting both single- and double-quoted string literals
   const lines = text.split(/\r?\n/);
   const cleaned: string[] = [];
 
   for (const line of lines) {
-    let inQuote = false;
+    let quote: string | null = null;
     let end = line.length;
     for (let i = 0; i < line.length; i++) {
       const ch = line[i]!;
-      if (ch === "'") {
-        inQuote = !inQuote;
-      } else if (!inQuote) {
-        if (ch === '#') {
-          end = i;
-          break;
-        }
-        if (ch === '/' && line[i + 1] === '/') {
-          end = i;
-          break;
-        }
+      if (quote) {
+        if (ch === quote && !isEscapedQuoteLocal(line, i)) quote = null;
+      } else if (ch === "'" || ch === '"') {
+        quote = ch;
+      } else if (ch === '#' || (ch === '/' && line[i + 1] === '/')) {
+        end = i;
+        break;
       }
     }
     cleaned.push(line.slice(0, end));
   }
 
   return cleaned.join('\n');
+}
+
+function splitMapStatementsAudit(body: string): string[] {
+  const stmts: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === quote && !isEscapedQuoteLocal(body, i)) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+    } else if (ch === ';') {
+      const t = current.trim();
+      if (t) stmts.push(t);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  const tail = current.trim();
+  if (tail) stmts.push(tail);
+  return stmts;
 }
 
 function increment(map: Record<string, number>, key: string, delta = 1): void {
@@ -315,16 +342,17 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
 
     const lines = decoded.text.replace(/^\uFEFF/, '').split(/\r?\n/);
     const body = stripMapComments(lines.slice(1).join('\n'));
-    const statements = body.split(';');
+    const statements = splitMapStatementsAudit(body);
 
     for (const rawStmt of statements) {
       const stmt = rawStmt.trim();
       if (!stmt) continue;
 
-      // include 'path'
-      const incMatch = /^include\s+['"]([^'"]+)['"]$/i.exec(stmt);
-      if (incMatch?.[1]) {
-        const incTarget = incMatch[1];
+      // include 'path' (Map 2.02) or include path (Map 1.00)
+      const incMatch = /^include\s+(?:['"]([^'"]+)['"]|([^\s;]+))$/i.exec(stmt);
+      const incRaw = incMatch?.[1] ?? incMatch?.[2];
+      if (incRaw) {
+        const incTarget = incRaw.trim();
         // BveEX uses dummy `include '[[BveEx::NOMPI]] ...'` lines to show install errors when BveEX is absent
         if (incTarget.includes('[[BveEx::NOMPI]]') || incTarget.includes('[[AtsEx::NOMPI]]')) {
           scenarioUsesBveEx = true;
@@ -365,11 +393,12 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
           mapSummary.hasPutBetween = true;
         }
 
-        // Check Load('...') references
+        // Check Load('...') references (skip dynamic $var expressions)
         if (sub1?.toLowerCase() === 'load') {
           const argMatch = /\(\s*['"]?([^'")]+?)['"]?\s*\)/.exec(stmt);
-          if (argMatch?.[1]) {
-            const listPath = resolveRelativePath(mapPath, argMatch[1]);
+          const rawTarget = argMatch?.[1]?.trim();
+          if (rawTarget && !rawTarget.startsWith('$') && !rawTarget.includes('$')) {
+            const listPath = resolveRelativePath(mapPath, rawTarget);
             if (!vfs.has(listPath)) {
               missingSet.add(listPath);
             }
@@ -384,25 +413,21 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
       scenarioUsesBveEx = true;
     }
 
-    for (let i = 0; i < selected.parsed.routes.length; i++) {
-      const routeRel = selected.parsed.routes[i]!.path;
-      const routePath = resolveRelativePath(selected.path, routeRel);
-      if (i === 0) {
-        await scanMapFile(routePath);
-      } else if (!vfs.has(routePath)) {
-        missingSet.add(routePath);
-      }
+    for (const routeEntry of selected.parsed.routes) {
+      const routePath = resolveRelativePath(selected.path, routeEntry.path);
+      await scanMapFile(routePath);
     }
 
-    if (selected.parsed.vehicles.length > 0) {
-      const vehRel = selected.parsed.vehicles[0]!.path;
+    for (let i = 0; i < selected.parsed.vehicles.length; i++) {
+      const vehRel = selected.parsed.vehicles[i]!.path;
       const vehPath = resolveRelativePath(selected.path, vehRel);
       if (!vfs.has(vehPath)) {
         missingSet.add(vehPath);
       } else {
         const decoded = await vfs.readText(vehPath);
-        vehicleConfig = parseVehicleConfigText(decoded.text);
-        const atsRefs = [vehicleConfig.ats, vehicleConfig.ats32, vehicleConfig.ats64];
+        const parsedVeh = parseVehicleConfigText(decoded.text);
+        if (i === 0) vehicleConfig = parsedVeh;
+        const atsRefs = [parsedVeh.ats, parsedVeh.ats32, parsedVeh.ats64];
         if (
           atsRefs.some(
             (ref) => ref && (ref.toLowerCase().includes('bveex') || ref.toLowerCase().includes('atsex')),
@@ -411,11 +436,11 @@ export async function auditVfs(vfs: VirtualFileSystem, targetScenarioPath?: stri
           scenarioUsesBveEx = true;
         }
         const vehicleRefs = [
-          vehicleConfig.performanceCurve,
-          vehicleConfig.parameters,
-          vehicleConfig.panel,
-          vehicleConfig.sound,
-          vehicleConfig.motorNoise,
+          parsedVeh.performanceCurve,
+          parsedVeh.parameters,
+          parsedVeh.panel,
+          parsedVeh.sound,
+          parsedVeh.motorNoise,
         ];
         for (const ref of vehicleRefs) {
           if (!ref) continue;

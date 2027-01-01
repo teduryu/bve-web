@@ -160,12 +160,16 @@ export function deformPutBetweenVertex(
   const zBve = -vzThree;
   const t = Math.max(0, Math.min(1, zBve / span));
   const targetRelX = params.startRelX + (params.endRelX - params.startRelX) * t;
-  const ratioX = Math.max(0.1, Math.min(5.0, targetRelX / params.startRelX));
+  const rawRatio = targetRelX / params.startRelX;
+  const ratioX =
+    rawRatio >= 0
+      ? Math.max(0.05, Math.min(5.0, rawRatio))
+      : Math.max(-5.0, Math.min(-0.05, rawRatio));
   const newX = vx * ratioX;
 
   let newY = vy;
   if (params.flag === 0) {
-    const u = vx / params.startRelX;
+    const u = Math.max(0, Math.min(1, vx / params.startRelX));
     const targetRelY = params.startRelY + (params.endRelY - params.startRelY) * t;
     newY = vy + u * targetRelY;
   }

@@ -176,14 +176,14 @@ export class XPreviewViewport {
 
   private applyMaterialFlags(): void {
     if (!this.activeModel) return;
-    const side = this.doubleSide ? THREE.DoubleSide : THREE.FrontSide;
     this.activeModel.group.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
           if (m instanceof THREE.MeshPhongMaterial) {
             m.wireframe = this.wireframe;
-            m.side = side;
+            // Preserve DoubleSide on cutout/transparent materials even when doubleSide toggle is off
+            m.side = this.doubleSide || m.transparent || m.alphaTest > 0 ? THREE.DoubleSide : THREE.FrontSide;
             m.needsUpdate = true;
           }
         }

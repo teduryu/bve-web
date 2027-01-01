@@ -142,29 +142,32 @@ export class SignalManager {
     const currentAspect = this.computeSectionAspect(currentSectionIndex, preTrainSecIdx);
     const routeSpeedLimitKmh = this.sampleRouteSpeedLimit(distanceM);
 
-    // Find distance to nearest stop signal (aspect === 0) ahead
+    // Find distance to nearest stop signal (aspect === 0) ahead (including sections[0] before first section)
     let distanceToStopSignalM: number | null = null;
-    if (currentSectionIndex >= 0) {
-      for (let i = currentSectionIndex + 1; i < this.sections.length; i++) {
-        const asp = this.computeSectionAspect(i, preTrainSecIdx);
-        if (asp === 0) {
-          distanceToStopSignalM = Math.max(0, this.sections[i]!.distance - distanceM);
-          break;
-        }
+    const nextStartIdx = currentSectionIndex >= 0 ? currentSectionIndex + 1 : 0;
+    for (let i = nextStartIdx; i < this.sections.length; i++) {
+      if (this.sections[i]!.distance < distanceM) continue;
+      const asp = this.computeSectionAspect(i, preTrainSecIdx);
+      if (asp === 0) {
+        distanceToStopSignalM = Math.max(0, this.sections[i]!.distance - distanceM);
+        break;
       }
     }
 
-    // Collect beacons crossed during forward movement
+    // Collect beacons crossed during forward or reverse movement
     const triggeredBeacons: AtsBeaconData[] = [];
-    if (this.lastDistanceM !== null && distanceM > this.lastDistanceM) {
+    if (this.lastDistanceM !== null && distanceM !== this.lastDistanceM) {
       const prevD = this.lastDistanceM;
+      const forward = distanceM > prevD;
       for (const b of this.beacons) {
-        if (b.distance > prevD && b.distance <= distanceM) {
-          // A-03: Preserve signed relative sectionIndex (including negative offsets) and clamp to [0, len-1]
+        const crossed = forward
+          ? b.distance > prevD && b.distance <= distanceM
+          : b.distance < prevD && b.distance >= distanceM;
+        if (crossed) {
+          // Resolve signed relative sectionIndex; out-of-range indices stay unresolved (-1) rather than clamping
+          const rawSecIdx = currentSectionIndex + b.sectionIndex;
           const targetSecIdx =
-            currentSectionIndex >= 0 && this.sections.length > 0
-              ? Math.max(0, Math.min(this.sections.length - 1, currentSectionIndex + b.sectionIndex))
-              : -1;
+            rawSecIdx >= 0 && rawSecIdx < this.sections.length ? rawSecIdx : -1;
           const targetAspect =
             targetSecIdx >= 0
               ? this.computeSectionAspect(targetSecIdx, preTrainSecIdx)

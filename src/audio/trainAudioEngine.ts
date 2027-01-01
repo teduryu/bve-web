@@ -192,6 +192,7 @@ export function collectCrossedDistanceEvents<T extends { distance: number }>(
   prevDist: number,
   currDist: number,
   maxStepM = 25,
+  includeStart = false,
 ): T[] {
   const delta = currDist - prevDist;
   if (delta === 0 || Math.abs(delta) > maxStepM) return [];
@@ -199,13 +200,15 @@ export function collectCrossedDistanceEvents<T extends { distance: number }>(
   const hit: T[] = [];
   if (delta > 0) {
     for (const ev of events) {
-      if (ev.distance > prevDist && ev.distance <= currDist) {
+      const geStart = includeStart ? ev.distance >= prevDist : ev.distance > prevDist;
+      if (geStart && ev.distance <= currDist) {
         hit.push(ev);
       }
     }
   } else {
     for (const ev of events) {
-      if (ev.distance < prevDist && ev.distance >= currDist) {
+      const leStart = includeStart ? ev.distance <= prevDist : ev.distance < prevDist;
+      if (leStart && ev.distance >= currDist) {
         hit.push(ev);
       }
     }
@@ -291,6 +294,10 @@ export class TrainAudioEngine {
   private readonly loading3D = new Set<number>();
   private readonly activeAi3D = new Map<string, ActiveSound3DVoice>();
   private readonly loadingAi3D = new Set<string>();
+  private readonly activeAiKeepIds = new Set<string>();
+  private routeGen = 0;
+  private vehicleGen = 0;
+  private lastPlayerDistanceM = 0;
 
   // State tracking for one-shot transitions
   private prevPowerNotch: number | null = null;
@@ -298,6 +305,7 @@ export class TrainAudioEngine {
   private prevReverser: number | null = null;
   private prevDoorsClosed: boolean | null = null;
   private prevDistanceM: number | null = null;
+  private triggeredStartDistance = false;
   private prevMrKpa: number | null = null;
   private prevBcKpa: number | null = null;
 
@@ -354,6 +362,7 @@ export class TrainAudioEngine {
   }
 
   setRoute(vfs: VirtualFileSystem | null, map: ParsedRouteMap | null): void {
+    this.routeGen += 1;
     this.stopAll3D();
     if (vfs !== this.vfs) {
       this.cache.clear();
@@ -361,9 +370,11 @@ export class TrainAudioEngine {
     this.vfs = vfs;
     this.routeMap = map;
     this.prevDistanceM = null;
+    this.triggeredStartDistance = false;
   }
 
   setVehicle(vfs: VirtualFileSystem | null, spec: LoadedVehicleSpec | null): void {
+    this.vehicleGen += 1;
     this.stopAllVehicleLoops();
     if (vfs && vfs !== this.vfs) {
       this.cache.clear();
@@ -804,9 +815,10 @@ export class TrainAudioEngine {
     if (!this.ctx || !this.masterGain || !this.vfs) return;
     this.loadingMotorChannels.add(chIdx);
     const activeSound = this.vehicleSound;
+    const gen = this.vehicleGen;
     try {
       const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
-      if (!buf || !this.ctx || !this.masterGain || this.vehicleSound !== activeSound) return;
+      if (!buf || !this.ctx || !this.masterGain || this.vehicleSound !== activeSound || this.vehicleGen !== gen) return;
       if (this.motorVoices.has(chIdx)) return;
 
       const source = this.ctx.createBufferSource();
@@ -928,12 +940,15 @@ export class TrainAudioEngine {
 
   private updateRouteTriggers(t: TrainTelemetrySnapshot, speedKmh: number): void {
     if (!this.routeMap || this.prevDistanceM === null) return;
+    const includeStart = !this.triggeredStartDistance && t.distanceM !== this.prevDistanceM;
 
     // Route `Sound[key].Play()` triggers (forward + low-speed reverse, `A-18`)
     const crossedSounds = collectCrossedDistanceEvents(
       this.routeMap.soundTriggers,
       this.prevDistanceM,
       t.distanceM,
+      25,
+      includeStart,
     );
     for (const trig of crossedSounds) {
       const path = this.routeMap.sounds.get(trig.soundKey);
@@ -946,6 +961,8 @@ export class TrainAudioEngine {
         this.routeMap.jointNoises,
         this.prevDistanceM,
         t.distanceM,
+        25,
+        includeStart,
       );
       const jointVol = 0.35 + 0.45 * Math.min(1, speedKmh / 60);
       for (const jn of crossedJoints) {
@@ -954,10 +971,15 @@ export class TrainAudioEngine {
         if (wavPath) void this.playOneShot(wavPath, jointVol);
       }
     }
+
+    if (includeStart) {
+      this.triggeredStartDistance = true;
+    }
   }
 
   private updateSound3D(distanceM: number, playerSpeedMs: number, now: number): void {
     if (!this.routeMap || !this.ctx || !this.masterGain || !this.vfs) return;
+    this.lastPlayerDistanceM = distanceM;
     const RANGE_M = 160;
     const placements = this.routeMap.sound3DPlacements;
 
@@ -1006,9 +1028,11 @@ export class TrainAudioEngine {
     if (!this.routeMap || !this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.vfs) {
       return;
     }
+    this.lastPlayerDistanceM = playerDistanceM;
     const RANGE_M = 180;
     const now = this.ctx.currentTime;
-    const keepIds = new Set<string>();
+    const keepIds = this.activeAiKeepIds;
+    keepIds.clear();
 
     for (const em of emitters) {
       const dzTrack = em.distanceM - playerDistanceM;
@@ -1058,10 +1082,13 @@ export class TrainAudioEngine {
     if (!this.ctx || !this.masterGain || !this.vfs) return;
     this.loading3D.add(index);
     const activeMap = this.routeMap;
+    const gen = this.routeGen;
     try {
       const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
-      if (!buf || !this.ctx || !this.masterGain || this.routeMap !== activeMap) return;
+      if (!buf || !this.ctx || !this.masterGain || this.routeMap !== activeMap || this.routeGen !== gen) return;
       if (this.active3D.has(index)) return;
+      const placement = activeMap?.sound3DPlacements[index];
+      if (!placement || Math.abs(placement.distance - this.lastPlayerDistanceM) > 180) return;
 
       const voice = this.createSound3DVoice(index, buf, x, y, relZ, refDistance, dopplerRate);
       this.active3D.set(index, voice);
@@ -1082,10 +1109,11 @@ export class TrainAudioEngine {
     if (!this.ctx || !this.masterGain || !this.vfs) return;
     this.loadingAi3D.add(id);
     const activeMap = this.routeMap;
+    const gen = this.routeGen;
     try {
       const buf = await this.cache.getOrLoad(this.ctx, this.vfs, wavPath);
-      if (!buf || !this.ctx || !this.masterGain || this.routeMap !== activeMap) return;
-      if (this.activeAi3D.has(id)) return;
+      if (!buf || !this.ctx || !this.masterGain || this.routeMap !== activeMap || this.routeGen !== gen) return;
+      if (this.activeAi3D.has(id) || !this.activeAiKeepIds.has(id)) return;
 
       const voice = this.createSound3DVoice(id, buf, x, y, relZ, refDistance, dopplerRate);
       this.activeAi3D.set(id, voice);

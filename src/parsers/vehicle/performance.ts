@@ -19,6 +19,8 @@ export interface ParsedPerformanceIndex {
   powerCurrent0Path: string | null;
   brakeCurrent0Path: string | null;
   paramsPath: string | null;
+  powerParamsPath: string | null;
+  brakeParamsPath: string | null;
 }
 
 export interface ParsedCurrentTableResult {
@@ -45,6 +47,8 @@ export function parsePerformanceIndexText(text: string): ParsedPerformanceIndex 
     powerCurrent0Path: null,
     brakeCurrent0Path: null,
     paramsPath: null,
+    powerParamsPath: null,
+    brakeParamsPath: null,
   };
 
   for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
@@ -68,14 +72,20 @@ export function parsePerformanceIndexText(text: string): ParsedPerformanceIndex 
       else if (key === 'forcemax' || key === 'maxforce') result.powerForceMaxPath = val;
       else if (key === 'currentmax' || key === 'maxcurrent') result.powerCurrentMaxPath = val;
       else if (key === 'current0') result.powerCurrent0Path = val;
-      else if (key === 'params') result.paramsPath = val;
+      else if (key === 'params') {
+        result.powerParamsPath = val;
+        if (!result.paramsPath) result.paramsPath = val;
+      }
     } else if (section === 'brake') {
       if (key === 'force') result.brakeForcePath = val;
       else if (key === 'current') result.brakeCurrentPath = val;
       else if (key === 'forcemax' || key === 'maxforce') result.brakeForceMaxPath = val;
       else if (key === 'currentmax' || key === 'maxcurrent') result.brakeCurrentMaxPath = val;
       else if (key === 'current0') result.brakeCurrent0Path = val;
-      else if (key === 'params' && !result.paramsPath) result.paramsPath = val;
+      else if (key === 'params') {
+        result.brakeParamsPath = val;
+        if (!result.paramsPath) result.paramsPath = val;
+      }
     } else if (section === '' || section === 'params' || section === 'performance') {
       if (key === 'params') result.paramsPath = val;
       else if (key === 'forcemax' || key === 'maxforce') result.powerForceMaxPath = val;
@@ -183,6 +193,7 @@ export function parseCurrentTableCsv(text: string): ParsedCurrentTableResult {
       if (!rest) continue;
       // Fall through to parse remaining cells only if first token is a number
       const restCells = rest.split(',').map((c) => c.trim());
+      if (!restCells[0]) continue;
       const speedKmh = Number(restCells[0]);
       if (!Number.isFinite(speedKmh)) continue;
       const cells: Array<number | null> = [];
@@ -204,6 +215,7 @@ export function parseCurrentTableCsv(text: string): ParsedCurrentTableResult {
     if (line.startsWith('#')) continue;
 
     const rawCells = line.split(',').map((c) => c.trim());
+    if (!rawCells[0]) continue;
     const speedKmh = Number(rawCells[0]);
     if (!Number.isFinite(speedKmh)) continue;
 
@@ -262,15 +274,16 @@ export function parsePerformanceParamsCsv(text: string): PerformanceParamsTable 
     }
 
     const cells = line.split(',').map((c) => c.trim());
-    if (cells.length < 2) continue;
+    if (cells.length < 2 || !cells[0]) continue;
 
     const firstNum = Number(cells[0]);
     if (!Number.isFinite(firstNum)) {
       // Either a header row (e.g. "Speed, ForceMax, CurrentMax, Current0") or a scalar row ("ForceMax, 50000")
-      const secondNum = Number(cells[1]);
+      const secondToken = cells[1] ?? '';
+      const secondNum = secondToken !== '' ? Number(secondToken) : Number.NaN;
       if (cells.length === 2 && Number.isFinite(secondNum)) {
         scalars[cells[0]!.toLowerCase()] = secondNum;
-      } else {
+      } else if (cells.length !== 2 || secondToken !== '') {
         headers = cells.map((h) => h.toLowerCase());
       }
       continue;
@@ -278,6 +291,7 @@ export function parsePerformanceParamsCsv(text: string): PerformanceParamsTable 
 
     const values: Record<string, number> = {};
     for (let c = 1; c < cells.length; c++) {
+      if (!cells[c]) continue;
       const v = Number(cells[c]);
       if (!Number.isFinite(v)) continue;
       const colName = headers?.[c] || `col${c}`;
