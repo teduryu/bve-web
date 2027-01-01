@@ -619,9 +619,11 @@ btnRouteResetView.addEventListener('click', () => {
 routeDistSlider.addEventListener('pointerdown', () => {
   isScrubbing = true;
 });
-routeDistSlider.addEventListener('pointerup', () => {
+const endScrubbing = (): void => {
   isScrubbing = false;
-});
+};
+window.addEventListener('pointerup', endScrubbing);
+window.addEventListener('pointercancel', endScrubbing);
 routeDistSlider.addEventListener('input', () => {
   routeViewer?.setDistance(Number(routeDistSlider.value));
 });
@@ -801,61 +803,111 @@ window.addEventListener('keyup', (e) => {
   }
 });
 
-// Gamepad / USB master controller polling loop
+// Gamepad / USB master controller polling loop (runs only while a gamepad is connected)
 let prevGpPower = -1;
 let prevGpBrake = -1;
 let prevGpConfirm = false;
 let prevGpReset = false;
 let prevGpHorn = false;
 let prevGpDoor = false;
-function pollGamepad(): void {
-  if (routeViewer && activeTab === 'route' && controlMode === 'drive' && typeof navigator !== 'undefined' && navigator.getGamepads) {
-    const pads = navigator.getGamepads();
-    const gp = pads ? Array.from(pads).find((p) => p && p.connected) : null;
-    if (gp) {
-      const params = routeViewer.trainPhysics.params;
-      const mapped = mapGamepadToNotches(gp.axes, gp.buttons, {
-        powerNotches: params.powerNotchCount,
-        brakeNotches: params.brakeNotchCount,
-      });
-      if (mapped.powerNotch !== prevGpPower || mapped.brakeNotch !== prevGpBrake) {
-        if (mapped.brakeNotch > 0) {
-          routeViewer.trainPhysics.setBrakeNotch(mapped.brakeNotch);
-        } else {
-          routeViewer.trainPhysics.setBrakeNotch(0);
-          routeViewer.trainPhysics.setPowerNotch(mapped.powerNotch);
-        }
-        routeViewer.notifyPhysicsChanged();
-        prevGpPower = mapped.powerNotch;
-        prevGpBrake = mapped.brakeNotch;
-      }
-      if (mapped.atsConfirmPressed !== prevGpConfirm) {
-        if (mapped.atsConfirmPressed) routeViewer.pressAtsKey(AtsKey.S);
-        else routeViewer.releaseAtsKey(AtsKey.S);
-        prevGpConfirm = mapped.atsConfirmPressed;
-      }
-      if (mapped.atsResetPressed !== prevGpReset) {
-        if (mapped.atsResetPressed) routeViewer.pressAtsKey(AtsKey.B1);
-        else routeViewer.releaseAtsKey(AtsKey.B1);
-        prevGpReset = mapped.atsResetPressed;
-      }
-      if (mapped.hornPressed !== prevGpHorn) {
-        if (mapped.hornPressed) routeViewer.startHorn('primary');
-        else routeViewer.stopHorn('primary');
-        prevGpHorn = mapped.hornPressed;
-      }
-      if (mapped.doorTogglePressed && !prevGpDoor) {
-        routeViewer.trainPhysics.toggleDoors();
-        routeViewer.notifyPhysicsChanged();
-      }
-      prevGpDoor = mapped.doorTogglePressed;
-    }
+let gamepadRafId: number | null = null;
+
+function releaseGamepadInputs(): void {
+  if (prevGpConfirm) {
+    routeViewer?.releaseAtsKey(AtsKey.S);
+    prevGpConfirm = false;
   }
-  requestAnimationFrame(pollGamepad);
+  if (prevGpReset) {
+    routeViewer?.releaseAtsKey(AtsKey.B1);
+    prevGpReset = false;
+  }
+  if (prevGpHorn) {
+    routeViewer?.stopHorn('primary');
+    prevGpHorn = false;
+  }
+  prevGpDoor = false;
+  prevGpPower = -1;
+  prevGpBrake = -1;
 }
-if (typeof requestAnimationFrame === 'function') {
-  requestAnimationFrame(pollGamepad);
+
+function hasConnectedGamepad(): boolean {
+  if (typeof navigator === 'undefined' || !navigator.getGamepads) return false;
+  const pads = navigator.getGamepads();
+  return Boolean(pads && Array.from(pads).some((p) => p && p.connected));
 }
+
+function pollGamepad(): void {
+  gamepadRafId = null;
+  if (typeof navigator === 'undefined' || !navigator.getGamepads) {
+    releaseGamepadInputs();
+    return;
+  }
+  const pads = navigator.getGamepads();
+  const gp = pads ? Array.from(pads).find((p) => p && p.connected) : null;
+  if (!gp) {
+    releaseGamepadInputs();
+    return;
+  }
+  if (routeViewer && activeTab === 'route' && controlMode === 'drive') {
+    const params = routeViewer.trainPhysics.params;
+    const mapped = mapGamepadToNotches(gp.axes, gp.buttons, {
+      powerNotches: params.powerNotchCount,
+      brakeNotches: params.brakeNotchCount,
+    });
+    if (mapped.powerNotch !== prevGpPower || mapped.brakeNotch !== prevGpBrake) {
+      if (mapped.brakeNotch > 0) {
+        routeViewer.trainPhysics.setBrakeNotch(mapped.brakeNotch);
+      } else {
+        routeViewer.trainPhysics.setBrakeNotch(0);
+        routeViewer.trainPhysics.setPowerNotch(mapped.powerNotch);
+      }
+      routeViewer.notifyPhysicsChanged();
+      prevGpPower = mapped.powerNotch;
+      prevGpBrake = mapped.brakeNotch;
+    }
+    if (mapped.atsConfirmPressed !== prevGpConfirm) {
+      if (mapped.atsConfirmPressed) routeViewer.pressAtsKey(AtsKey.S);
+      else routeViewer.releaseAtsKey(AtsKey.S);
+      prevGpConfirm = mapped.atsConfirmPressed;
+    }
+    if (mapped.atsResetPressed !== prevGpReset) {
+      if (mapped.atsResetPressed) routeViewer.pressAtsKey(AtsKey.B1);
+      else routeViewer.releaseAtsKey(AtsKey.B1);
+      prevGpReset = mapped.atsResetPressed;
+    }
+    if (mapped.hornPressed !== prevGpHorn) {
+      if (mapped.hornPressed) routeViewer.startHorn('primary');
+      else routeViewer.stopHorn('primary');
+      prevGpHorn = mapped.hornPressed;
+    }
+    if (mapped.doorTogglePressed && !prevGpDoor) {
+      routeViewer.trainPhysics.toggleDoors();
+      routeViewer.notifyPhysicsChanged();
+    }
+    prevGpDoor = mapped.doorTogglePressed;
+  }
+  gamepadRafId = requestAnimationFrame(pollGamepad);
+}
+
+function startGamepadPolling(): void {
+  if (typeof requestAnimationFrame === 'function' && gamepadRafId === null && hasConnectedGamepad()) {
+    gamepadRafId = requestAnimationFrame(pollGamepad);
+  }
+}
+
+window.addEventListener('gamepadconnected', () => {
+  startGamepadPolling();
+});
+window.addEventListener('gamepaddisconnected', () => {
+  if (!hasConnectedGamepad()) {
+    if (gamepadRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(gamepadRafId);
+      gamepadRafId = null;
+    }
+    releaseGamepadInputs();
+  }
+});
+startGamepadPolling();
 
 btnDirPicker.addEventListener('click', async () => {
   const picker = (window as Window & { showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle> })
@@ -883,6 +935,8 @@ inputWebkitDir.addEventListener('change', async () => {
     await runAudit(vfs);
   } catch (err) {
     setStatus(`読込エラー: ${(err as Error).message}`);
+  } finally {
+    inputWebkitDir.value = '';
   }
 });
 
@@ -896,6 +950,8 @@ inputZip.addEventListener('change', async () => {
     await runAudit(vfs);
   } catch (err) {
     setStatus(`ZIP 展開エラー: ${(err as Error).message}`);
+  } finally {
+    inputZip.value = '';
   }
 });
 

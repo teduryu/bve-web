@@ -126,13 +126,20 @@ export async function loadVehicleFromVfs(
       performance.brakeCurrentMax = await loadOptionalForceCsv(vfs, perfPath, idx.brakeCurrentMaxPath);
       performance.powerCurrent0 = await loadOptionalForceCsv(vfs, perfPath, idx.powerCurrent0Path);
       performance.brakeCurrent0 = await loadOptionalForceCsv(vfs, perfPath, idx.brakeCurrent0Path);
-      if (idx.paramsPath) {
-        const pCsvPath = resolveRelativePath(perfPath, idx.paramsPath);
-        if (vfs.has(pCsvPath)) {
-          const csv = await vfs.readText(pCsvPath);
-          performance.params = parsePerformanceParamsCsv(csv.text);
-        }
-      }
+      const loadParamsCsv = async (rel: string | null) => {
+        if (!rel) return null;
+        const pCsvPath = resolveRelativePath(perfPath, rel);
+        if (!vfs.has(pCsvPath)) return null;
+        const csv = await vfs.readText(pCsvPath);
+        return parsePerformanceParamsCsv(csv.text);
+      };
+      performance.params = await loadParamsCsv(idx.paramsPath);
+      performance.powerParams = idx.powerParamsPath
+        ? await loadParamsCsv(idx.powerParamsPath)
+        : performance.params;
+      performance.brakeParams = idx.brakeParamsPath
+        ? await loadParamsCsv(idx.brakeParamsPath)
+        : performance.params;
     } else {
       warnings.push(`PerformanceCurve file not found: ${perfPath}`);
     }

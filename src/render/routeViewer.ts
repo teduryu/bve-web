@@ -144,8 +144,8 @@ export class RouteViewer3D {
   private readonly pendingLoads = new Set<string>();
   private readonly activeInstances = new Map<number, ActiveInstance>();
   private readonly activeInstancedMatrices = new Map<number, { structureKey: string; matrix: THREE.Matrix4 }>();
-  private instancedMeshes: THREE.InstancedMesh[] = [];
-  private instancedDirty = false;
+  private readonly instancedMeshesByKey = new Map<string, THREE.InstancedMesh>();
+  private readonly dirtyInstancedKeys = new Set<string>();
   private readonly activeAiCars = new Map<string, { structureKey: string; object: THREE.Object3D }>();
   private readonly activeSignalMeshes = new Map<number, { structureKey: string; object: THREE.Object3D }>();
 
@@ -560,10 +560,10 @@ export class RouteViewer3D {
         this.activeInstances.delete(idx);
       }
     }
-    for (const idx of this.activeInstancedMatrices.keys()) {
+    for (const [idx, entry] of this.activeInstancedMatrices) {
       if (idx < startIdx || idx >= endIdx) {
+        this.dirtyInstancedKeys.add(entry.structureKey);
         this.activeInstancedMatrices.delete(idx);
-        this.instancedDirty = true;
       }
     }
 
@@ -600,7 +600,7 @@ export class RouteViewer3D {
           structureKey: p.structureKey,
           matrix: worldMat,
         });
-        this.instancedDirty = true;
+        this.dirtyInstancedKeys.add(p.structureKey);
         continue;
       }
 
@@ -648,6 +648,8 @@ export class RouteViewer3D {
                   posAttr.setY(vi, ny);
                 }
                 posAttr.needsUpdate = true;
+                geom.computeVertexNormals();
+                geom.computeBoundingSphere();
               }
               child.geometry = geom;
               ownedGeometries.push(geom);
@@ -664,26 +666,28 @@ export class RouteViewer3D {
       this.activeInstances.set(i, { placementIndex: i, object: clone, ownedGeometries });
     }
 
-    if (this.instancedDirty) {
-      this.rebuildInstancedMeshes();
+    if (this.dirtyInstancedKeys.size > 0) {
+      this.rebuildDirtyInstancedMeshes();
     }
   }
 
   private clearInstancedMeshes(): void {
-    for (const im of this.instancedMeshes) {
+    for (const im of this.instancedMeshesByKey.values()) {
       this.instancedGroup.remove(im);
       im.dispose();
     }
-    this.instancedMeshes = [];
+    this.instancedMeshesByKey.clear();
+    this.dirtyInstancedKeys.clear();
   }
 
-  private rebuildInstancedMeshes(): void {
-    this.instancedDirty = false;
-    this.clearInstancedMeshes();
-    if (this.activeInstancedMatrices.size === 0) return;
+  private rebuildDirtyInstancedMeshes(): void {
+    const dirty = Array.from(this.dirtyInstancedKeys);
+    this.dirtyInstancedKeys.clear();
+    const dirtySet = new Set(dirty);
 
     const buckets = new Map<string, THREE.Matrix4[]>();
     for (const entry of this.activeInstancedMatrices.values()) {
+      if (!dirtySet.has(entry.structureKey)) continue;
       let list = buckets.get(entry.structureKey);
       if (!list) {
         list = [];
@@ -692,7 +696,16 @@ export class RouteViewer3D {
       list.push(entry.matrix);
     }
 
-    for (const [structKey, matrices] of buckets) {
+    for (const structKey of dirty) {
+      const prev = this.instancedMeshesByKey.get(structKey);
+      if (prev) {
+        this.instancedGroup.remove(prev);
+        prev.dispose();
+        this.instancedMeshesByKey.delete(structKey);
+      }
+      const matrices = buckets.get(structKey);
+      if (!matrices || matrices.length === 0) continue;
+
       const cached = this.modelCache.get(structKey);
       if (!cached || cached.group.children.length !== 1) continue;
       const mesh = cached.group.children[0];
@@ -707,7 +720,7 @@ export class RouteViewer3D {
       im.instanceMatrix.needsUpdate = true;
       im.computeBoundingSphere();
       this.instancedGroup.add(im);
-      this.instancedMeshes.push(im);
+      this.instancedMeshesByKey.set(structKey, im);
     }
   }
 
@@ -892,16 +905,16 @@ export class RouteViewer3D {
   private updateEnvironment(distance: number): void {
     if (!this.envSampler) return;
 
-    // 1. Dynamic Light (Ambient, Diffuse, Direction)
+    // 1. Dynamic Light (Ambient, Diffuse, Direction) — BVE RGB values are sRGB
     const light = this.envSampler.sampleLight(distance);
-    this.ambientLight.color.setRGB(light.ambient[0], light.ambient[1], light.ambient[2]);
-    this.dirLight.color.setRGB(light.diffuse[0], light.diffuse[1], light.diffuse[2]);
+    this.ambientLight.color.setRGB(light.ambient[0], light.ambient[1], light.ambient[2], THREE.SRGBColorSpace);
+    this.dirLight.color.setRGB(light.diffuse[0], light.diffuse[1], light.diffuse[2], THREE.SRGBColorSpace);
     const [lx, ly, lz] = lightDirectionToThreePosition(light.direction[0], light.direction[1], 100);
     this.dirLight.position.set(lx, ly, lz);
 
     // 2. Dynamic Fog (Fog.Interpolate exponential + Legacy.Fog linear)
     const fog = this.envSampler.sampleFog(distance);
-    const fogColor = new THREE.Color(fog.r, fog.g, fog.b);
+    const fogColor = new THREE.Color().setRGB(fog.r, fog.g, fog.b, THREE.SRGBColorSpace);
     this.renderer.setClearColor(fogColor, 1);
     if (fog.kind === 'linear') {
       if (fog.end > fog.start) {
@@ -1178,7 +1191,6 @@ export class RouteViewer3D {
     }
     this.activeInstances.clear();
     this.activeInstancedMatrices.clear();
-    this.instancedDirty = false;
     this.clearInstancedMeshes();
     for (const entry of this.activeAiCars.values()) {
       this.aiTrainsGroup.remove(entry.object);

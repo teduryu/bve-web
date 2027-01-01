@@ -84,10 +84,22 @@ export function decodeBveText(bytes: Uint8Array): DecodedTextResult {
 
   if (headerEncoding) {
     try {
-      const text = new TextDecoder(headerEncoding).decode(bytes);
+      const text = new TextDecoder(headerEncoding, { fatal: true }).decode(bytes);
       return { text, encoding: headerEncoding, headerEncoding, hadFallback: false };
     } catch {
-      // Fall through to UTF-8 -> Shift_JIS fallback if unknown encoding label
+      // Stale header encoding (e.g. re-saved as UTF-8 with `:shift_jis` header) or unknown label:
+      // try strict UTF-8 first, then fall back to non-fatal headerEncoding / Shift_JIS.
+      try {
+        const utf8Text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        return { text: utf8Text, encoding: 'utf-8', headerEncoding, hadFallback: true };
+      } catch {
+        try {
+          const text = new TextDecoder(headerEncoding).decode(bytes);
+          return { text, encoding: headerEncoding, headerEncoding, hadFallback: true };
+        } catch {
+          // Fall through to Shift_JIS fallback
+        }
+      }
     }
   }
 

@@ -147,22 +147,25 @@ function sampleSegments(segs: LinearSegment[], d: number): number {
   if (segs.length === 0) return 0;
   if (d < segs[0]!.d0) return 0;
 
+  // Deterministic right-continuous binary search: prefer the rightmost segment with d0 <= d
   let lo = 0;
   let hi = segs.length - 1;
+  let match = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    const seg = segs[mid]!;
-    if (d < seg.d0) {
-      hi = mid - 1;
-    } else if (d > seg.d1) {
+    if (segs[mid]!.d0 <= d) {
+      match = mid;
       lo = mid + 1;
     } else {
-      if (!Number.isFinite(seg.d1) || seg.d1 === seg.d0) return seg.v0;
-      const t = (d - seg.d0) / (seg.d1 - seg.d0);
-      return seg.v0 + (seg.v1 - seg.v0) * t;
+      hi = mid - 1;
     }
   }
-  return segs[segs.length - 1]!.v1;
+  if (match < 0) return 0;
+  const seg = segs[match]!;
+  if (!Number.isFinite(seg.d1) || seg.d1 <= seg.d0) return seg.v0;
+  if (d >= seg.d1) return seg.v1;
+  const t = (d - seg.d0) / (seg.d1 - seg.d0);
+  return seg.v0 + (seg.v1 - seg.v0) * t;
 }
 
 function sampleAxisCurve(curve: TrackAxisCurve | undefined, d: number): number {
@@ -381,18 +384,19 @@ export class RouteAlignment {
     const rightX = Math.cos(own.yaw);
     const rightZ = -Math.sin(own.yaw);
 
-    // Estimate local heading/pitch delta from finite difference if track diverges from own track
+    // Estimate local heading/pitch delta from finite difference, accounting for curved-track arc-length scale
     const dStep = computeLocalDiffStep(xCurve, yCurve, distance, own.curvature);
     const dxDs = (sampleAxisCurve(xCurve, distance + dStep) - sampleAxisCurve(xCurve, distance - dStep)) / (2 * dStep);
     const dyDs = (sampleAxisCurve(yCurve, distance + dStep) - sampleAxisCurve(yCurve, distance - dStep)) / (2 * dStep);
+    const arcScale = Math.max(0.2, 1 - own.curvature * ox);
 
     return {
       ...own,
       x: own.x + rightX * ox,
       y: own.y + oy,
       z: own.z + rightZ * ox,
-      yaw: own.yaw + Math.atan(dxDs),
-      pitch: own.pitch + Math.atan(dyDs),
+      yaw: own.yaw + Math.atan(dxDs / arcScale),
+      pitch: own.pitch + Math.atan(dyDs / arcScale),
       roll: Math.atan(cant / this.gauge),
       cant,
     };
@@ -406,6 +410,22 @@ export class RouteAlignment {
   sampleTrackChordPose(trackKey: string, distance: number, span: number): TrackPose {
     const p0 = this.sampleTrackPose(trackKey, distance);
     if (!Number.isFinite(span) || span <= 1e-3) return p0;
+
+    // Avoid clamping/skewing chords when `distance + span` extends past `maxDistance`
+    if (distance + span > this.maxDistance && this.maxDistance - this.minDistance >= span) {
+      const pStart = this.sampleTrackPose(trackKey, this.maxDistance - span);
+      const pEnd = this.sampleTrackPose(trackKey, this.maxDistance);
+      const dx = pEnd.x - pStart.x;
+      const dy = pEnd.y - pStart.y;
+      const dz = pEnd.z - pStart.z;
+      const horiz = Math.hypot(dx, dz);
+      if (horiz < 1e-5) return p0;
+      return {
+        ...p0,
+        yaw: Math.atan2(dx, dz),
+        pitch: Math.atan2(dy, horiz),
+      };
+    }
 
     const p1 = this.sampleTrackPose(trackKey, distance + span);
     const dx = p1.x - p0.x;

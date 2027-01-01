@@ -37,13 +37,15 @@ export function getDataStartLineIndex(lines: string[]): number {
   return /^bvets\b/i.test(first) ? 1 : 0;
 }
 
-function stripListComment(line: string): string {
-  let inQuote = false;
+function stripListComment(line: string, stripSemi = false): string {
+  let quote: string | null = null;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!;
-    if (ch === '"' || ch === "'") {
-      inQuote = !inQuote;
-    } else if (!inQuote && ch === '#') {
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#' || (stripSemi && ch === ';')) {
       return line.slice(0, i);
     }
   }
@@ -222,7 +224,7 @@ export function parseAiTrainFile(text: string): ParsedAiTrainFile {
   };
 
   for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
-    const raw = lines[i]!.split(';')[0]!.split('#')[0]!.trim();
+    const raw = stripListComment(lines[i]!, true).trim();
     if (!raw) continue;
     if (raw.startsWith('[') && raw.endsWith(']')) {
       flush();
