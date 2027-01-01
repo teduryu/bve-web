@@ -47,13 +47,14 @@ function stepDampedSpring(
   zeta: number,
   dt: number,
 ): void {
-  const safeDt = Math.min(0.05, Math.max(0, dt));
-  if (safeDt <= 0) return;
+  if (!Number.isFinite(dt) || dt <= 0) return;
+  const safeDt = Math.min(0.05, dt);
+  const safeTarget = Number.isFinite(target) ? target : 0;
   // Sub-step for unconditional stability
   const steps = Math.max(1, Math.ceil(safeDt * wn * 0.5));
   const h = safeDt / steps;
   for (let i = 0; i < steps; i++) {
-    const acc = -2 * zeta * wn * st.vel - wn * wn * (st.pos - target);
+    const acc = -2 * zeta * wn * st.vel - wn * wn * (st.pos - safeTarget);
     st.vel += acc * h;
     st.pos += st.vel * h;
   }
@@ -88,8 +89,15 @@ export class CabVibrationModel {
     curvature: number,
     irregularity: Pick<IrregularityEvent, 'x' | 'y' | 'r' | 'lx' | 'ly' | 'lr'> | null,
   ): CabVibrationOffset {
-    const safeDt = Math.min(0.05, Math.max(0, dt));
-    const absSpeed = Math.abs(speedMs);
+    if (!Number.isFinite(dt) || dt <= 0) {
+      return this.getOffset();
+    }
+    const safeDt = Math.min(0.05, dt);
+    const safeDistanceM = Number.isFinite(distanceM) ? distanceM : 0;
+    const safeSpeedMs = Number.isFinite(speedMs) ? speedMs : 0;
+    const safeAccelMs2 = Number.isFinite(accelMs2) ? accelMs2 : 0;
+    const safeCurvature = Number.isFinite(curvature) ? curvature : 0;
+    const absSpeed = Math.abs(safeSpeedMs);
     // Smooth speed excitation ramp: 0 at rest, 1 at >= 15 m/s (54 km/h)
     const speedFactor = Math.min(1, absSpeed / 15);
 
@@ -98,31 +106,34 @@ export class CabVibrationModel {
     let targetRoll = 0;
 
     if (irregularity && speedFactor > 1e-4) {
-      const lx = Math.max(1, irregularity.lx || 50);
-      const ly = Math.max(1, irregularity.ly || 50);
-      const lr = Math.max(1, irregularity.lr || 50);
+      const lx = Math.max(1, Number.isFinite(irregularity.lx) && irregularity.lx > 0 ? irregularity.lx : 50);
+      const ly = Math.max(1, Number.isFinite(irregularity.ly) && irregularity.ly > 0 ? irregularity.ly : 50);
+      const lr = Math.max(1, Number.isFinite(irregularity.lr) && irregularity.lr > 0 ? irregularity.lr : 50);
+      const ix = Number.isFinite(irregularity.x) ? irregularity.x : 0;
+      const iy = Number.isFinite(irregularity.y) ? irregularity.y : 0;
+      const ir = Number.isFinite(irregularity.r) ? irregularity.r : 0;
 
       // Multi-harmonic spatial excitation at track irregularity wavelengths
-      const kx = (2 * Math.PI * distanceM) / lx;
-      const ky = (2 * Math.PI * distanceM) / ly;
-      const kr = (2 * Math.PI * distanceM) / lr;
+      const kx = (2 * Math.PI * safeDistanceM) / lx;
+      const ky = (2 * Math.PI * safeDistanceM) / ly;
+      const kr = (2 * Math.PI * safeDistanceM) / lr;
 
       const waveX = 0.65 * Math.sin(kx) + 0.35 * Math.sin(kx * 2.31 + 1.1);
       const waveY = 0.65 * Math.sin(ky + 0.7) + 0.35 * Math.sin(ky * 2.73 + 2.2);
       const waveR = 0.65 * Math.sin(kr + 1.9) + 0.35 * Math.sin(kr * 1.93 + 0.4);
 
-      targetX += irregularity.x * waveX * speedFactor;
-      targetY += irregularity.y * waveY * speedFactor;
-      targetRoll += irregularity.r * waveR * speedFactor;
+      targetX += ix * waveX * speedFactor;
+      targetY += iy * waveY * speedFactor;
+      targetRoll += ir * waveR * speedFactor;
     }
 
     // Subtle lateral centrifugal sway & body roll on curves
-    const latAccel = Math.max(-2.5, Math.min(2.5, speedMs * speedMs * curvature));
+    const latAccel = Math.max(-2.5, Math.min(2.5, safeSpeedMs * safeSpeedMs * safeCurvature));
     targetX += latAccel * 0.012;
     targetRoll += -latAccel * 0.008;
 
     // Acceleration / braking cab pitch (nose lifts on +accel, dips on -accel)
-    const clampedAccel = Math.max(-2.5, Math.min(2.5, accelMs2));
+    const clampedAccel = Math.max(-2.5, Math.min(2.5, safeAccelMs2));
     const targetPitch = clampedAccel * 0.009;
 
     stepDampedSpring(this.swayX, targetX, 11.0, 0.55, safeDt);

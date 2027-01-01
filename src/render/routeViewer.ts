@@ -1052,19 +1052,20 @@ export class RouteViewer3D {
 
         // 1. Evaluate block signals, PreTrain, beacons, and route speed limits
         const sigRes = this.signalManager?.step(this.currentDistance, simTimeSec) ?? null;
+        const stHudPre = this.stationController.getHudSnapshot(this.currentDistance);
+        // Update external context (including current locationM) before dispatching beacons
+        this.standardSafety.setExternalContext({
+          routeSpeedLimitKmh: sigRes?.routeSpeedLimitKmh ?? null,
+          distanceToStopSignalM: sigRes?.distanceToStopSignalM ?? null,
+          stationInRange: stHudPre.inStopMargin,
+          locationM: this.currentDistance,
+        });
         if (sigRes) {
           this.safetyPlugin.setSignal(sigRes.currentAspect);
           for (const beacon of sigRes.triggeredBeacons) {
             this.safetyPlugin.setBeaconData(beacon);
           }
         }
-
-        const stHudPre = this.stationController.getHudSnapshot(this.currentDistance);
-        this.standardSafety.setExternalContext({
-          routeSpeedLimitKmh: sigRes?.routeSpeedLimitKmh ?? null,
-          distanceToStopSignalM: sigRes?.distanceToStopSignalM ?? null,
-          stationInRange: stHudPre.inStopMargin,
-        });
 
         // 2. Sync driver controls into safety plugin & run elapse()
         this.safetyPlugin.setPower(preTel.powerNotch);

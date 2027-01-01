@@ -104,7 +104,7 @@ export async function loadVehicleFromVfs(
         }
       }
       if (idx.brakeForcePath) {
-        performance.brakeForce = await loadOptionalForceCsv(vfs, perfPath, idx.brakeForcePath);
+        performance.brakeForce = await loadOptionalForceCsv(vfs, perfPath, idx.brakeForcePath, warnings);
       }
       if (idx.powerCurrentPath) {
         const pcPath = resolveRelativePath(perfPath, idx.powerCurrentPath);

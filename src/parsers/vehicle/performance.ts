@@ -345,7 +345,12 @@ export function samplePerformanceParam(
  * Linearly interpolates traction or regenerative brake force (N per motorcar) at a given speed & notch.
  * `notch` is 1-based (`1..powerNotchCount`).
  */
-export function sampleForceCurve(rows: readonly ForceCurveRow[], speedKmh: number, notch: number): number {
+export function sampleForceCurve(
+  rows: readonly ForceCurveRow[],
+  speedKmh: number,
+  notch: number,
+  extrapolation: 'taper' | 'clamp' = 'taper',
+): number {
   if (rows.length === 0 || notch <= 0) return 0;
   const colIdx = Math.min(notch - 1, rows[0]!.forcesN.length - 1);
   if (colIdx < 0) return 0;
@@ -354,8 +359,10 @@ export function sampleForceCurve(rows: readonly ForceCurveRow[], speedKmh: numbe
   if (v <= rows[0]!.speedKmh) return rows[0]!.forcesN[colIdx] ?? 0;
   const last = rows[rows.length - 1]!;
   if (v >= last.speedKmh) {
+    const lastVal = last.forcesN[colIdx] ?? 0;
+    if (extrapolation === 'clamp') return lastVal;
     // Taper gently to 0 beyond max table speed
-    return Math.max(0, (last.forcesN[colIdx] ?? 0) * Math.max(0, 1 - (v - last.speedKmh) / 30));
+    return Math.max(0, lastVal * Math.max(0, 1 - (v - last.speedKmh) / 30));
   }
 
   let lo = 0;

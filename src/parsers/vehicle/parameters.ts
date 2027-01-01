@@ -97,6 +97,8 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   let section = '';
   let hasExplicitPressureRates = false;
+  let hasExplicitPowerLabels = false;
+  let hasExplicitBrakeLabels = false;
 
   for (let i = getDataStartLineIndex(lines); i < lines.length; i++) {
     const raw = lines[i]!.trim();
@@ -131,10 +133,16 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
         if (parts.length >= 3) params.reverserLabels = [parts[0]!, parts[1]!, parts[2]!];
       } else if (key === 'powertext' || key === 'powernotchtext') {
         const parts = val.split(',').map((s) => s.trim()).filter(Boolean);
-        if (parts.length > 0) params.powerLabels = parts;
+        if (parts.length > 0) {
+          params.powerLabels = parts;
+          hasExplicitPowerLabels = true;
+        }
       } else if (key === 'braketext' || key === 'brakenotchtext') {
         const parts = val.split(',').map((s) => s.trim()).filter(Boolean);
-        if (parts.length > 0) params.brakeLabels = parts;
+        if (parts.length > 0) {
+          params.brakeLabels = parts;
+          hasExplicitBrakeLabels = true;
+        }
       } else if (key === 'constantspeedcontrol' || key === 'constantspeed') {
         params.control.hasConstantSpeedControl = val.toLowerCase() === 'true' || parseNum(val, 0) > 0;
       } else if (key === 'holdingbrake' || key === 'holdingbrakenotch' || key === 'holdingbrakecount') {
@@ -256,7 +264,10 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
         params.pneumatic.compressorRatePaPerSec = Math.max(1000, parseNum(val, params.pneumatic.compressorRatePaPerSec));
       }
     } else if (section === 'maincircuit') {
-      if (key === 'brakepriority') params.brakePriority = val.toLowerCase() !== 'false';
+      if (key === 'brakepriority') {
+        const low = val.toLowerCase();
+        params.brakePriority = low === 'true' || (low !== 'false' && parseNum(val, 1) > 0);
+      }
       else if (key === 'leverdelay') {
         const d = Math.max(0, parseNum(val, params.powerLeverDelaySec));
         params.powerLeverDelaySec = d;
@@ -288,6 +299,19 @@ export function parseVehicleParametersText(text: string): VehicleParameters {
       else if (key === 'y') params.viewPoint.y = parseNum(val, params.viewPoint.y);
       else if (key === 'z') params.viewPoint.z = parseNum(val, params.viewPoint.z);
     }
+  }
+
+  // Regenerate default notch labels when notch count differs from default without explicit labels
+  if (!hasExplicitPowerLabels && params.powerLabels.length !== params.powerNotchCount + 1) {
+    const labels: string[] = ['切'];
+    for (let i = 1; i <= params.powerNotchCount; i++) labels.push(`P${i}`);
+    params.powerLabels = labels;
+  }
+  if (!hasExplicitBrakeLabels && params.brakeLabels.length !== params.brakeNotchCount + 2) {
+    const labels: string[] = ['切'];
+    for (let i = 1; i <= params.brakeNotchCount; i++) labels.push(`B${i}`);
+    labels.push('EB');
+    params.brakeLabels = labels;
   }
 
   // Ensure pressure rates cover [0 .. brakeNotchCount + 1 (EB)]

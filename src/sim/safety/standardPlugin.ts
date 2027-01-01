@@ -175,6 +175,12 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
     this.atspBeaconStopTargetM = null;
     this.atspBeaconLimitKmh = null;
     this.atspImmediateStop = false;
+    this.lastEffectiveLimitKmh = null;
+    this.routeSpeedLimitKmh = null;
+    this.distanceToStopSignalM = null;
+    this.stationInRange = false;
+    this.doorsOpen = false;
+    this.prevSignalAspect = this.signalAspect;
     this.lastTimeMs = null;
     this.lastIntervention = 'none';
   }
@@ -209,10 +215,14 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
     routeSpeedLimitKmh: number | null;
     distanceToStopSignalM: number | null;
     stationInRange: boolean;
+    locationM?: number;
   }): void {
     this.routeSpeedLimitKmh = ctx.routeSpeedLimitKmh;
     this.distanceToStopSignalM = ctx.distanceToStopSignalM;
     this.stationInRange = ctx.stationInRange;
+    if (ctx.locationM !== undefined && Number.isFinite(ctx.locationM)) {
+      this.lastLocationM = ctx.locationM;
+    }
   }
 
   setPower(notch: number): void {
@@ -258,7 +268,7 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
   setBeaconData(beacon: AtsBeaconData): void {
     if (this.mode === 'ATS-SN') {
       // Type 0: ATS-SN long-range approach beacon (triggers 5s alarm when signal is red)
-      if (beacon.type === 0 && beacon.signal === 0 && !this.snEbLatched) {
+      if (beacon.type === 0 && beacon.signal === 0 && !this.snAlarmActive && !this.snEbLatched) {
         this.snAlarmActive = true;
         this.snAlarmTimerSec = 5.0;
       }
@@ -423,6 +433,12 @@ export class StandardSafetyPlugin implements ISafetyPlugin {
           : effectiveLimitKmh;
 
       if (this.atspImmediateStop) {
+        outBrake = ebNotch;
+        outPower = 0;
+        intervention = 'emergency';
+        this.atspBrakeActive = true;
+      } else if (stopDistM !== null && stopDistM <= 0 && absSpeedKmh > 0.5) {
+        // Pattern / stop-signal overrun: escalate to emergency brake
         outBrake = ebNotch;
         outPower = 0;
         intervention = 'emergency';

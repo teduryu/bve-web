@@ -38,28 +38,28 @@ Total tracked items: **97** (Critical: 0, High: 13, Medium: 42, Low: 42).
 - [x] `R2-L06` `src/parsers/map/lists.ts`: Unescape RFC-4180 doubled quotes `""` in `splitCsvRow`.
 
 ## Phase 3A (PR #27) — Vehicle Parsers, Physics & Safety Systems (M:11, L:11 = 22 items)
-- [ ] `R2-M16` `src/sim/trainPhysics.ts` + `cabVibration.ts`: Guard `dt`, `gradientPermille`, `curvature`, `irregularity` with `Number.isFinite`.
-- [ ] `R2-M17` `src/parsers/vehicle/performance.ts` + `trainPhysics.ts`: Add `'clamp'` extrapolation mode to `sampleForceCurve` for `ForceMax`/`CurrentMax`/`Current0`.
-- [ ] `R2-M18` `src/parsers/vehicle/parameters.ts`: Regenerate default `brakeLabels`/`powerLabels` when notch count differs from default without explicit labels.
-- [ ] `R2-M19` `src/sim/trainPhysics.ts`: Gate `holdingBrakeActive` on `reverser !== 0 && doorsClosed`; apply `brakeCurrentCircuits` and `brakeParams.currentmax`; expose `compressorRunning` in telemetry.
-- [ ] `R2-M26` `src/sim/safety/standardPlugin.ts` + `routeViewer.ts`: Update `lastLocationM` before dispatching beacons so Type 3 uses current location.
-- [ ] `R2-M27` `src/sim/safety/standardPlugin.ts`: Escalate ATS-P pattern overshoot / zero-distance overrun to emergency brake.
-- [ ] `R2-M28` `src/sim/safety/standardPlugin.ts`: Prevent second ATS-SN Type 0 red beacon from resetting active 5s alarm timer.
-- [ ] `R2-M29` `src/sim/safety/wsPlugin.ts`: Apply `bufferedAmount` backpressure gate only to `elapse`, not discrete safety events.
-- [ ] `R2-M30` `src/sim/safety/wsPlugin.ts`: Keep fallback state synchronized while WS is connected for clean timeout/disconnect handover.
-- [ ] `R2-M31` `src/sim/safety/wsPlugin.ts`: Validate `Number.isFinite` on incoming WS `msg.handles`.
-- [ ] `R2-M32` `src/main.ts`: Guard `ats_key` `keydown` with `!e.repeat`.
-- [ ] `R2-L14` `src/parsers/vehicle/parameters.ts`: Parse `BrakePriority = 0` as `false`.
-- [ ] `R2-L15` `src/parsers/vehicle/loader.ts`: Pass `warnings` to `loadOptionalForceCsv` for `brakeForcePath`.
-- [ ] `R2-L16` `src/sim/trainPhysics.ts`: Reset `airSupplementDelayRemainingSec` and `wasAirSupplementActive` in `reset()`.
-- [ ] `R2-L17` `src/parsers/vehicle/panel.ts`: Clamp `[This] Resolution >= 1`.
-- [ ] `R2-L18` `src/sim/trainPhysics.ts`: Avoid transiently lowering `effectiveBrakeNotch` during plugin override in `setBrakeNotch()`.
-- [ ] `R2-L19` `src/sim/trainPhysics.ts`: Sync `lastBreakdown` with jerk-limited forces.
-- [ ] `R2-L27` `src/sim/safety/signalManager.ts`: Trigger crossed beacons in reverse travel order when moving backward.
-- [ ] `R2-L28` `src/sim/safety/signalManager.ts`: Return clear aspect (`18`/`4`) for out-of-range positive `targetSecIdx`.
-- [ ] `R2-L29` `src/sim/safety/standardPlugin.ts`: Reset stale external/door/limit fields in `initialize()`.
-- [ ] `R2-L30` `src/sim/safety/wsPlugin.ts`: Avoid redundant `'disconnected'` status emit in `disconnect()`.
-- [ ] `R2-L31` `src/sim/safety/signalManager.ts`: Return `isAtcRoute() ? 18 : 4` on empty section aspects fallback.
+- [x] `R2-M16` `src/sim/trainPhysics.ts` + `cabVibration.ts`: Guard `dt`, `gradientPermille`, `curvature`, `irregularity` with `Number.isFinite`.
+- [x] `R2-M17` `src/parsers/vehicle/performance.ts` + `trainPhysics.ts`: Add `'clamp'` extrapolation mode to `sampleForceCurve` for `ForceMax`/`CurrentMax`/`Current0`.
+- [x] `R2-M18` `src/parsers/vehicle/parameters.ts`: Regenerate default `brakeLabels`/`powerLabels` when notch count differs from default without explicit labels.
+- [x] `R2-M19` `src/sim/trainPhysics.ts`: Gate `holdingBrakeActive` on `reverser !== 0 && doorsClosed`; apply `brakeCurrentCircuits` and `brakeParams.currentmax`; expose `compressorRunning` in telemetry.
+- [x] `R2-M26` `src/sim/safety/standardPlugin.ts` + `routeViewer.ts`: Update `lastLocationM` before dispatching beacons so Type 3 uses current location.
+- [x] `R2-M27` `src/sim/safety/standardPlugin.ts`: Escalate ATS-P pattern overshoot / zero-distance overrun to emergency brake.
+- [x] `R2-M28` `src/sim/safety/standardPlugin.ts`: Prevent second ATS-SN Type 0 red beacon from resetting active 5s alarm timer.
+- [x] `R2-M29` `src/sim/safety/wsPlugin.ts`: Apply `bufferedAmount` backpressure gate only to `elapse`, not discrete safety events.
+- [x] `R2-M30` `src/sim/safety/wsPlugin.ts`: Keep fallback state synchronized while WS is connected for clean timeout/disconnect handover.
+- [x] `R2-M31` `src/sim/safety/wsPlugin.ts`: Validate `Number.isFinite` on incoming WS `msg.handles`.
+- [x] `R2-M32` `src/main.ts`: Guard `ats_key` `keydown` with `!e.repeat`.
+- [x] `R2-L14` `src/parsers/vehicle/parameters.ts`: Parse `BrakePriority = 0` as `false`.
+- [x] `R2-L15` `src/parsers/vehicle/loader.ts`: Pass `warnings` to `loadOptionalForceCsv` for `brakeForcePath`.
+- [x] `R2-L16` `src/sim/trainPhysics.ts`: Reset `airSupplementDelayRemainingSec` and `wasAirSupplementActive` in `reset()`.
+- [x] `R2-L17` `src/parsers/vehicle/panel.ts`: Clamp `[This] Resolution >= 1`.
+- [x] `R2-L18` `src/sim/trainPhysics.ts`: Avoid transiently lowering `effectiveBrakeNotch` during plugin override in `setBrakeNotch()`.
+- [x] `R2-L19` `src/sim/trainPhysics.ts`: Sync `lastBreakdown` with jerk-limited forces.
+- [x] `R2-L27` `src/sim/safety/signalManager.ts`: Trigger crossed beacons in reverse travel order when moving backward.
+- [x] `R2-L28` `src/sim/safety/signalManager.ts`: Return clear aspect (`18`/`4`) for out-of-range positive `targetSecIdx`.
+- [x] `R2-L29` `src/sim/safety/standardPlugin.ts`: Reset stale external/door/limit fields in `initialize()`.
+- [x] `R2-L30` `src/sim/safety/wsPlugin.ts`: Avoid redundant `'disconnected'` status emit in `disconnect()`.
+- [x] `R2-L31` `src/sim/safety/signalManager.ts`: Return `isAtcRoute() ? 18 : 4` on empty section aspects fallback.
 
 ## Phase 3B (PR #28) — Station Controller & AI Train Manager (M:4, L:7 = 11 items)
 - [ ] `R2-M33` `src/sim/stationController.ts`: Apply door incident delay as a real remaining countdown from current dwell time.

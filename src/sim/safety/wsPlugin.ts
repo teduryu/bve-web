@@ -43,6 +43,8 @@ export class WsSafetyPlugin implements ISafetyPlugin {
   private lastHandles: AtsHandles | null = null;
   private lastPanel: Int32Array | null = null;
   private pendingSound: Int32Array | null = null;
+  private readonly discardPanel = new Int32Array(256);
+  private readonly discardSound = new Int32Array(256);
   private lastRemoteHud: Partial<SafetyHudSnapshot> | null = null;
 
   // Mirrored driver/route state for safe initial hold & reconnect replay
@@ -123,7 +125,18 @@ export class WsSafetyPlugin implements ISafetyPlugin {
             this.inFlightElapse = false;
             this.lastResponseAtMs = Date.now();
             this.staleFallbackActive = false;
-            this.lastHandles = msg.handles;
+            const brake = Number(msg.handles.brake);
+            const power = Number(msg.handles.power);
+            const reverser = Number(msg.handles.reverser);
+            const rawCs = Number(msg.handles.constantSpeed);
+            if (Number.isFinite(brake) && Number.isFinite(power) && Number.isFinite(reverser)) {
+              this.lastHandles = {
+                brake,
+                power,
+                reverser,
+                constantSpeed: Number.isFinite(rawCs) ? rawCs : ATS_CONSTANTSPEED_CONTINUE,
+              };
+            }
             if (msg.hud) {
               this.lastRemoteHud = msg.hud;
             }
@@ -184,11 +197,14 @@ export class WsSafetyPlugin implements ISafetyPlugin {
     this.lastRemoteHud = null;
     this.inFlightElapse = false;
     this.staleFallbackActive = false;
-    this.setStatus('disconnected');
+    if (this.status !== 'disconnected') {
+      this.setStatus('disconnected');
+    }
   }
 
-  private sendJson(payload: unknown): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && (this.ws.bufferedAmount ?? 0) < 65536) {
+  private sendJson(payload: unknown, droppable = false): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (droppable && (this.ws.bufferedAmount ?? 0) >= 65536) return;
       try {
         this.ws.send(JSON.stringify(payload));
       } catch {
@@ -283,7 +299,7 @@ export class WsSafetyPlugin implements ISafetyPlugin {
     if (!this.inFlightElapse || now - this.lastElapseSentAtMs >= IN_FLIGHT_RETRY_MS) {
       this.inFlightElapse = true;
       this.lastElapseSentAtMs = now;
-      this.sendJson({ type: 'elapse', state });
+      this.sendJson({ type: 'elapse', state }, true);
     }
 
     // If bridge has not responded for > 1.5s, safely delegate to fallback without releasing brakes
@@ -292,6 +308,8 @@ export class WsSafetyPlugin implements ISafetyPlugin {
       return this.fallback.elapse(state, panel, sound);
     }
     this.staleFallbackActive = false;
+    // Keep fallback internal state synchronized while connected for seamless handover on disconnect/timeout
+    this.fallback.elapse(state, this.discardPanel, this.discardSound);
 
     if (this.lastPanel) {
       const len = Math.min(panel.length, this.lastPanel.length);
