@@ -359,18 +359,25 @@ describe('PR #22 Audit Hardening — Critical & High Fixes', () => {
     };
     const pose = { s: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, curvature: 0, gradientPermille: 0, cant: 0 };
 
-    engine.update(baseTelemetry, pose, -1);
-    engine.update({ ...baseTelemetry, doorsClosed: true, mrKpa: 655 }, pose, -1);
+    engine.update({ ...baseTelemetry, compressorRunning: false }, pose, -1);
+    engine.update({ ...baseTelemetry, doorsClosed: true, compressorRunning: true, mrKpa: 655 }, pose, -1);
     await new Promise((r) => setTimeout(r, 20));
 
     // Compressor attack (at t0=10.0) and loop (at t0 + 0.98 = 10.98) should be scheduled with zero decode gap
+    const scheduledAttack = startedSources.find((s) => !s.loop && s.startAt === 10.0);
     const scheduledLoop = startedSources.find((s) => s.loop && s.startAt !== undefined && Math.abs(s.startAt - 10.98) < 0.05);
+    expect(scheduledAttack).toBeDefined();
     expect(scheduledLoop).toBeDefined();
+    expect(scheduledAttack?.stopped).toBe(false);
+    expect(scheduledLoop?.stopped).toBe(false);
 
-    // Stopping compressor immediately stops BOTH attack and loop voices
-    engine.update({ ...baseTelemetry, doorsClosed: true, mrKpa: 655 }, pose, -1);
+    // Stopping compressor immediately stops BOTH attack and loop voices and triggers release clip
+    const countBeforeStop = startedSources.length;
+    engine.update({ ...baseTelemetry, doorsClosed: true, compressorRunning: false, mrKpa: 655 }, pose, -1);
     await new Promise((r) => setTimeout(r, 60));
-    expect(startedSources.length).toBeGreaterThanOrEqual(5);
+    expect(scheduledAttack?.stopped).toBe(true);
+    expect(scheduledLoop?.stopped).toBe(true);
+    expect(startedSources.length).toBeGreaterThan(countBeforeStop);
 
     engine.dispose();
   });
