@@ -232,7 +232,17 @@ function updateRouteHud(hud: RouteHudState): void {
       const offStr = st.lastStopRecord
         ? `${st.lastStopRecord.offsetM >= 0 ? '+' : ''}${st.lastStopRecord.offsetM.toFixed(1)}m`
         : '';
-      bannerHtml = `<div class="tt-stop-banner">停車中 (${offStr}) 発車まで ${Math.ceil(st.dwellRemainingSec)}s</div>`;
+      const incidentTag =
+        st.activeDoorEvent === 'door_reopen'
+          ? ' ・ドア再開閉'
+          : st.activeDoorEvent === 'stuck_in_door'
+            ? ' ・駆け込み/挟まり'
+            : '';
+      if (st.holdingForSignal) {
+        bannerHtml = `<div class="tt-stop-banner tt-warn">停車中 (${offStr}) 信号待ち${incidentTag}</div>`;
+      } else {
+        bannerHtml = `<div class="tt-stop-banner">停車中 (${offStr}) 発車まで ${Math.ceil(st.dwellRemainingSec)}s${incidentTag}</div>`;
+      }
     } else if (st.phase === 'ready_to_depart') {
       bannerHtml = `<div class="tt-stop-banner">戸閉・出発進行</div>`;
     } else if (st.phase === 'overrun') {

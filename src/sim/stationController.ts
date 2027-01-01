@@ -31,6 +31,8 @@ export interface StationHudSnapshot {
   dwellRemainingSec: number;
   /** True when departure is held by `signalFlag` while departure signal aspect is 0 (red) */
   holdingForSignal: boolean;
+  /** Active door incident (`door_reopen` or `stuck_in_door`) while incident countdown is running */
+  activeDoorEvent: StationDoorEvent | null;
   /** Last evaluated stop accuracy record */
   lastStopRecord: StationStopRecord | null;
   /** Upcoming non-pass and pass stations for timetable HUD */
@@ -95,7 +97,8 @@ export class StationController {
   private currentIndex = 0;
   private phase: StationPhase = 'running';
   private dwellElapsedSec = 0;
-  private extraDoorDelaySec = 0;
+  private doorIncidentRemainingSec = 0;
+  private activeDoorEvent: StationDoorEvent | null = null;
   private doorIncidentsChecked = false;
   private holdingForSignal = false;
   private arrivalSoundPlayed = false;
@@ -126,7 +129,9 @@ export class StationController {
   resetToDistance(distanceM: number): void {
     this.currentIndex = this.stations.length;
     for (let i = 0; i < this.stations.length; i++) {
-      if (this.stations[i]!.distance >= distanceM - 5) {
+      const st = this.stations[i]!;
+      const marginMax = Math.max(0, Number.isFinite(st.marginMax) ? st.marginMax : 5);
+      if (st.distance + marginMax >= distanceM) {
         this.currentIndex = i;
         break;
       }
@@ -134,7 +139,8 @@ export class StationController {
     this.simTimeSec = this.resolveInitialTimeSec(this.currentIndex);
     this.phase = this.currentIndex >= this.stations.length ? 'completed' : 'running';
     this.dwellElapsedSec = 0;
-    this.extraDoorDelaySec = 0;
+    this.doorIncidentRemainingSec = 0;
+    this.activeDoorEvent = null;
     this.doorIncidentsChecked = false;
     this.holdingForSignal = false;
     this.arrivalSoundPlayed = false;
@@ -145,6 +151,12 @@ export class StationController {
 
   getSimTimeSec(): number {
     return this.simTimeSec;
+  }
+
+  /** Advances the world simulation clock during non-drive playback (e.g., flythrough). */
+  advanceClock(dt: number): void {
+    if (!Number.isFinite(dt) || dt <= 0) return;
+    this.simTimeSec += Math.min(0.1, dt);
   }
 
   step(
@@ -198,19 +210,27 @@ export class StationController {
 
     if (this.phase === 'boarding') {
       this.dwellElapsedSec += safeDt;
-      const requiredDwellSec = computeEffectiveMinDwellSec(target) + this.extraDoorDelaySec;
+      if (this.doorIncidentRemainingSec > 0) {
+        this.doorIncidentRemainingSec = Math.max(0, this.doorIncidentRemainingSec - safeDt);
+        if (this.doorIncidentRemainingSec <= 0) {
+          this.activeDoorEvent = null;
+        }
+      }
+      const requiredDwellSec = computeEffectiveMinDwellSec(target);
       const minDwellDone = this.dwellElapsedSec >= requiredDwellSec;
+      const incidentDone = this.doorIncidentRemainingSec <= 0;
       const depTimeReached =
         target.departureTimeSec === null ||
         signedTimeDiffSec(this.simTimeSec, target.departureTimeSec) >= 0;
       const signalBlocksDeparture =
         (target.signalFlag ?? 0) !== 0 && (currentSignalAspect === 0 || currentSignalAspect === 10);
-      this.holdingForSignal = signalBlocksDeparture;
+      this.holdingForSignal = minDwellDone && depTimeReached && incidentDone && signalBlocksDeparture;
 
       if (
         !this.departureSoundPlayed &&
         target.departureSoundKey &&
         minDwellDone &&
+        incidentDone &&
         !signalBlocksDeparture
       ) {
         const secsToDep =
@@ -223,27 +243,33 @@ export class StationController {
         }
       }
 
-      if (minDwellDone && depTimeReached && !signalBlocksDeparture) {
-        // Evaluate optional BVE Station List door incidents once right before closing doors
+      if (minDwellDone && depTimeReached && incidentDone && !signalBlocksDeparture) {
+        // Evaluate optional BVE Station List door incidents independently once right before closing doors
         if (!this.doorIncidentsChecked && target.doorSide !== 0) {
           this.doorIncidentsChecked = true;
           const reopenProb = Math.max(0, Math.min(1, target.doorReopenProb ?? 0));
           const stuckProb = Math.max(0, Math.min(1, target.stuckInDoorProb ?? 0));
-          if (stuckProb > 0 && this.rng() < stuckProb) {
-            this.extraDoorDelaySec += STUCK_IN_DOOR_DELAY_SEC;
-            actions.doorEvent = 'stuck_in_door';
-            return actions;
-          }
-          if (reopenProb > 0 && this.rng() < reopenProb) {
-            this.extraDoorDelaySec += DOOR_REOPEN_DELAY_SEC;
-            actions.requestDoorsOpen = true;
-            actions.doorEvent = 'door_reopen';
+          const stuckTriggered = stuckProb > 0 && this.rng() < stuckProb;
+          const reopenTriggered = reopenProb > 0 && this.rng() < reopenProb;
+          if (stuckTriggered || reopenTriggered) {
+            let addedDelay = 0;
+            if (stuckTriggered) addedDelay += STUCK_IN_DOOR_DELAY_SEC;
+            if (reopenTriggered) {
+              addedDelay += DOOR_REOPEN_DELAY_SEC;
+              actions.requestDoorsOpen = true;
+              this.departureSoundPlayed = false;
+            }
+            this.doorIncidentRemainingSec = addedDelay;
+            const ev: StationDoorEvent = reopenTriggered ? 'door_reopen' : 'stuck_in_door';
+            this.activeDoorEvent = ev;
+            actions.doorEvent = ev;
             return actions;
           }
         }
 
         this.phase = 'ready_to_depart';
         this.holdingForSignal = false;
+        this.activeDoorEvent = null;
         if (!doorsClosed && target.doorSide !== 0) {
           actions.requestDoorsClose = true;
         }
@@ -259,7 +285,8 @@ export class StationController {
         this.currentIndex += 1;
         this.phase = this.currentIndex >= this.stations.length ? 'completed' : 'running';
         this.dwellElapsedSec = 0;
-        this.extraDoorDelaySec = 0;
+        this.doorIncidentRemainingSec = 0;
+        this.activeDoorEvent = null;
         this.doorIncidentsChecked = false;
         this.arrivalSoundPlayed = false;
         this.departureSoundPlayed = false;
@@ -283,7 +310,8 @@ export class StationController {
       };
       this.phase = 'boarding';
       this.dwellElapsedSec = 0;
-      this.extraDoorDelaySec = 0;
+      this.doorIncidentRemainingSec = 0;
+      this.activeDoorEvent = null;
       this.doorIncidentsChecked = false;
       if (doorsClosed && target.doorSide !== 0) {
         actions.requestDoorsOpen = true;
@@ -292,16 +320,18 @@ export class StationController {
     }
 
     if (!target.isPass && offsetM > target.marginMax) {
-      // Overrun
+      // Overrun — record once when entering overrun for this station
+      if (this.phase !== 'overrun' || this.lastStopRecord?.stationKey !== target.stationKey) {
+        this.lastStopRecord = {
+          stationKey: target.stationKey,
+          name: target.name,
+          offsetM,
+          passed: false,
+          overrun: true,
+          arrivalDeltaSec: null,
+        };
+      }
       this.phase = 'overrun';
-      this.lastStopRecord = {
-        stationKey: target.stationKey,
-        name: target.name,
-        offsetM,
-        passed: false,
-        overrun: true,
-        arrivalDeltaSec: null,
-      };
       // If train keeps going past 60m beyond platform, advance to next station
       if (offsetM > 60) {
         this.currentIndex += 1;
@@ -331,13 +361,13 @@ export class StationController {
 
     let dwellRemainingSec = 0;
     if (this.phase === 'boarding' && target) {
-      const requiredDwellSec = computeEffectiveMinDwellSec(target) + this.extraDoorDelaySec;
+      const requiredDwellSec = computeEffectiveMinDwellSec(target);
       const byDwell = Math.max(0, requiredDwellSec - this.dwellElapsedSec);
       const byClock =
         target.departureTimeSec !== null
           ? Math.max(0, signedTimeDiffSec(target.departureTimeSec, this.simTimeSec))
           : 0;
-      dwellRemainingSec = Math.max(byDwell, byClock);
+      dwellRemainingSec = Math.max(byDwell, byClock, this.doorIncidentRemainingSec);
     }
 
     return {
@@ -348,6 +378,7 @@ export class StationController {
       inStopMargin,
       dwellRemainingSec,
       holdingForSignal: this.holdingForSignal,
+      activeDoorEvent: this.activeDoorEvent,
       lastStopRecord: this.lastStopRecord,
       timetable: this.stations,
       currentStopIndex: this.currentIndex,
