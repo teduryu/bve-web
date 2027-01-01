@@ -13,6 +13,7 @@ import {
   AtsKey,
   SignalManager,
   StandardSafetyPlugin,
+  TokyuCsAtcPanelMapper,
   StationController,
   TrainPhysicsEngine,
 } from '../src/sim/index.ts';
@@ -112,7 +113,7 @@ describe('MS4 SignalManager & StandardSafetyPlugin (IPlugin)', () => {
   });
 
   it('enforces ATC overspeed braking, drives ats51/ats108 panel lamps, and triggers ATC ding', () => {
-    const plugin = new StandardSafetyPlugin();
+    const plugin = new StandardSafetyPlugin(new TokyuCsAtcPanelMapper());
     plugin.load({ brakeNotches: 7, powerNotches: 4, atsNotch: 1, b67Notch: 5, cars: 8 });
     plugin.setMode('ATC');
     plugin.initialize(0);
@@ -194,7 +195,11 @@ describe('MS4 SignalManager & StandardSafetyPlugin (IPlugin)', () => {
     expect(ebHandles.brake).toBe(8);
     expect(plugin.getHudState().intervention).toBe('emergency');
 
+    // A-09: Stop train & apply brake >= atsNotch before Home (AtsKey.B1) reset
+    plugin.elapse({ ...baseState, speed: 0, timeMs: 1250 }, panel, sound);
+    plugin.setBrake(1);
     plugin.keyDown(AtsKey.B1);
+    plugin.setBrake(0);
     const resetHandles = plugin.elapse({ ...baseState, speed: 0, timeMs: 1300 }, panel, sound);
     expect(resetHandles.brake).toBe(0);
     expect(plugin.getHudState().intervention).toBe('none');

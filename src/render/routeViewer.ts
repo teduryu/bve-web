@@ -19,6 +19,7 @@ import {
   AiTrainManager,
   AtsKey,
   SignalManager,
+  detectSafetyPanelMapper,
   StandardSafetyPlugin,
   StationController,
   CabVibrationModel,
@@ -269,6 +270,7 @@ export class RouteViewer3D {
   async loadVehicle(vfs: VirtualFileSystem, spec: LoadedVehicleSpec | null): Promise<void> {
     this.physics = new TrainPhysicsEngine(spec ?? undefined);
     this.physics.reset(this.currentDistance, true);
+    this.standardSafety.setPanelMapper(detectSafetyPanelMapper(spec?.panel));
     this.syncSafetyVehicleSpec();
 
     this.audio.setVehicle(vfs, spec);

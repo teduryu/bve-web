@@ -160,16 +160,18 @@ export class SignalManager {
       const prevD = this.lastDistanceM;
       for (const b of this.beacons) {
         if (b.distance > prevD && b.distance <= distanceM) {
+          // A-03: Preserve signed relative sectionIndex (including negative offsets) and clamp to [0, len-1]
           const targetSecIdx =
-            currentSectionIndex >= 0
-              ? Math.min(this.sections.length - 1, currentSectionIndex + Math.max(0, b.sectionIndex))
+            currentSectionIndex >= 0 && this.sections.length > 0
+              ? Math.max(0, Math.min(this.sections.length - 1, currentSectionIndex + b.sectionIndex))
               : -1;
           const targetAspect =
             targetSecIdx >= 0
               ? this.computeSectionAspect(targetSecIdx, preTrainSecIdx)
               : currentAspect;
+          // Signed distance from train to referenced section boundary (negative if behind train)
           const targetDist =
-            targetSecIdx >= 0 ? Math.max(0, this.sections[targetSecIdx]!.distance - distanceM) : 0;
+            targetSecIdx >= 0 ? this.sections[targetSecIdx]!.distance - distanceM : 0;
 
           triggeredBeacons.push({
             type: b.type,
